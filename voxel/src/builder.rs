@@ -2,14 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `voxel builder`: persistent omicron build hosts, one per omicron commit.
+//! `voxel builder`: persistent omicron build hosts, one per omicron commit
+//! or per name.
 //!
-//! A builder is keyed by the first 7 hex digits of its commit. Its disk is
+//! A per-commit builder is keyed by the first 7 hex digits of its commit and
+//! `up` checks that commit out. A named builder (`voxel builder up scratch`)
+//! is keyed by its name and its checkout is left alone, for a tree that only
+//! ever arrives by `voxel builder sync`. A builder's disk is
 //! `<dataset>/img/builder-<key>`, its falcon deployment `vb_<key>` (short:
 //! falcon's vnic names must fit illumos' 31 characters) and its host state
 //! `<workdir>/builder/<key>`, so several can be up at once.
 //!
-//! The first `up` of a commit copies the most recently used builder's disk
+//! The first `up` of a builder copies the most recently used builder's disk
 //! (`zfs send | recv`, so neither depends on the other), which keeps cargo's
 //! caches and target dir warm. With no builder to copy, or with `--fresh`,
 //! the disk is cloned from the builder image instead. falcon clones a disk
@@ -57,26 +61,52 @@ enum State {
 pub(crate) struct Builder {
     cfg: VoxelConfig,
     dataset: String,
-    /// The omicron rev as given; `up` checks it out.
-    rev: String,
-    /// `rev`'s first 7 hex digits, which name the disk and deployment.
+    /// The omicron rev as given, which `up` checks out. None for a named
+    /// builder.
+    rev: Option<String>,
+    /// `rev`'s first 7 hex digits, or the name. It names the disk and
+    /// deployment.
     key: String,
     dir: Utf8PathBuf,
 }
 
-/// A builder's key: the first 7 digits of an omicron commit sha. Branch
-/// names are refused, since the builder would keep the name after the
-/// branch moved.
-pub(crate) fn key(rev: &str) -> Result<String> {
-    if rev.len() < 7
-        || rev.len() > 40
-        || !rev.chars().all(|c| c.is_ascii_hexdigit())
+/// The longest builder name: `vb_<name>_builder_vn_vnic0`, falcon's longest
+/// vnic name, must fit illumos' 31 characters.
+const MAX_NAME: usize = 11;
+
+/// Parse a builder id into its key and the rev `up` checks out.
+///
+/// An omicron commit sha (7-40 hex digits) gives a per-commit builder keyed
+/// by its first 7 digits. Anything else is a builder name: a lowercase
+/// letter, then up to 10 lowercase letters, digits or '_' (illumos link name
+/// characters). A named builder has no rev. Branch names make poor builder
+/// names, since the builder would keep the name after the branch moved.
+pub(crate) fn parse_id(id: &str) -> Result<(String, Option<String>)> {
+    if (7..=40).contains(&id.len()) && id.chars().all(|c| c.is_ascii_hexdigit())
     {
+        return Ok((id[..7].to_ascii_lowercase(), Some(id.to_string())));
+    }
+    let name_ok = id.len() <= MAX_NAME
+        && id.starts_with(|c: char| c.is_ascii_lowercase())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        // An older voxel's single builder disk, `builder-disk`.
+        && id != "disk";
+    if !name_ok {
         bail!(
-            "builders are per omicron commit sha (7-40 hex digits), not {rev:?}"
+            "{id:?} is neither an omicron commit sha (7-40 hex digits) nor a \
+             builder name (a lowercase letter, then up to {} lowercase \
+             letters, digits or '_')",
+            MAX_NAME - 1
         );
     }
-    Ok(rev[..7].to_ascii_lowercase())
+    Ok((id.to_string(), None))
+}
+
+/// A builder's key: see [`parse_id`].
+pub(crate) fn key(id: &str) -> Result<String> {
+    Ok(parse_id(id)?.0)
 }
 
 /// The builders' host directory. Absolute, because the cp bake changes
@@ -102,25 +132,20 @@ fn disks(dataset: &str) -> Result<Vec<(String, String)>> {
 }
 
 impl Builder {
-    pub(crate) fn new(cfg: VoxelConfig, rev: &str) -> Result<Self> {
-        let key = key(rev)?;
+    /// The builder for `id`, an omicron commit sha or a builder name.
+    pub(crate) fn new(cfg: VoxelConfig, id: &str) -> Result<Self> {
+        let (key, rev) = parse_id(id)?;
         let dir = builders_dir()?.join(&key);
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("mkdir {dir}"))?;
-        Ok(Self {
-            cfg,
-            dataset: crate::image::falcon_dataset(),
-            rev: rev.to_string(),
-            key,
-            dir,
-        })
+        Ok(Self { cfg, dataset: crate::image::falcon_dataset(), rev, key, dir })
     }
 
-    /// The builder for `rev`, or without one the only builder that is up,
+    /// The builder for `id`, or without one the only builder that is up,
     /// else the only one there is.
-    pub(crate) fn pick(cfg: VoxelConfig, rev: Option<&str>) -> Result<Self> {
-        if let Some(rev) = rev {
-            return Self::new(cfg, rev);
+    pub(crate) fn pick(cfg: VoxelConfig, id: Option<&str>) -> Result<Self> {
+        if let Some(id) = id {
+            return Self::new(cfg, id);
         }
         let dataset = crate::image::falcon_dataset();
         let keys: Vec<String> = disks(&dataset)?
@@ -143,10 +168,10 @@ impl Builder {
         match (up.len(), keys.len()) {
             (1, _) => Ok(up.remove(0)),
             (_, 0) => {
-                bail!("no builders; `voxel builder up <sha>` creates one")
+                bail!("no builders; `voxel builder up <sha|name>` creates one")
             }
             _ => bail!(
-                "several builders ({}); name one by its omicron sha",
+                "several builders ({}); name one by its omicron sha or name",
                 keys.join(", ")
             ),
         }
@@ -154,6 +179,16 @@ impl Builder {
 
     pub(crate) fn key(&self) -> &str {
         &self.key
+    }
+
+    /// A named builder: no rev, and `up` leaves its checkout alone.
+    pub(crate) fn is_named(&self) -> bool {
+        self.rev.is_none()
+    }
+
+    /// Whether the builder has a disk.
+    pub(crate) fn exists(&self) -> Result<bool> {
+        Ok(self.state()? != State::Absent)
     }
 
     fn deploy(&self) -> String {
@@ -274,9 +309,9 @@ impl Builder {
         })
     }
 
-    /// Boot the builder and check out its rev. `force` discards uncommitted
-    /// changes in the checkout; `fresh` starts the disk over from the
-    /// builder image.
+    /// Boot the builder and check out its rev; a named builder's checkout is
+    /// left as it is. `force` discards uncommitted changes in the checkout;
+    /// `fresh` starts the disk over from the builder image.
     pub(crate) async fn up(
         &self,
         force: bool,
@@ -311,7 +346,8 @@ impl Builder {
         }
         let image = self.cfg.builder_image();
         // A copied disk carries its source's checkout, whose changes belong
-        // to the source.
+        // to the source. A named builder keeps it: its own tree replaces it
+        // at the first sync.
         let mut force = force;
         if !zfs::exists(&disk) {
             match self.seed()?.filter(|_| !fresh) {
@@ -351,11 +387,13 @@ impl Builder {
         imagebuild::stage_builder_net(&bay, network.static_address.as_deref())?;
         std::fs::write(bay.join("builder-image"), format!("{image}\n"))
             .context("stage builder-image")?;
-        std::fs::write(bay.join("omicron-rev"), format!("{}\n", self.rev))
-            .context("stage omicron-rev")?;
-        if force {
-            std::fs::write(bay.join("omicron-force"), "")
-                .context("stage omicron-force")?;
+        if let Some(rev) = &self.rev {
+            std::fs::write(bay.join("omicron-rev"), format!("{rev}\n"))
+                .context("stage omicron-rev")?;
+            if force {
+                std::fs::write(bay.join("omicron-force"), "")
+                    .context("stage omicron-force")?;
+            }
         }
 
         let (mut d, n) = self.runner()?;
@@ -508,11 +546,11 @@ impl Builder {
     pub(crate) fn list(cfg: &VoxelConfig) -> Result<()> {
         let all = disks(&crate::image::falcon_dataset())?;
         if all.is_empty() {
-            println!("no builders; `voxel builder up <sha>` creates one");
+            println!("no builders; `voxel builder up <sha|name>` creates one");
         }
         for (k, ds) in all {
             if key(&k).is_err() {
-                println!("{k}: {ds} (not a per-commit builder; unused)");
+                println!("{k}: {ds} (not a builder voxel recognizes; unused)");
                 continue;
             }
             let b = Self::new(cfg.clone(), &k)?;
@@ -866,21 +904,30 @@ fn guest_stamp(ip: &str) -> Result<CpStamp> {
 
 #[cfg(test)]
 mod tests {
-    use super::key;
+    use super::{key, parse_id};
 
     #[test]
-    fn keys_are_short_shas() {
+    fn keys_are_short_shas_or_names() {
         assert_eq!(key("5ce2b2c").unwrap(), "5ce2b2c");
         assert_eq!(
-            key("5CE2B2C132de306765c8aad0df9d1cd0d55d4021").unwrap(),
-            "5ce2b2c"
+            parse_id("5CE2B2C132de306765c8aad0df9d1cd0d55d4021").unwrap(),
+            (
+                "5ce2b2c".to_string(),
+                Some("5CE2B2C132de306765c8aad0df9d1cd0d55d4021".to_string())
+            )
         );
-        assert!(key("main").is_err());
+        assert_eq!(parse_id("scratch").unwrap(), ("scratch".to_string(), None));
+        assert_eq!(key("my_tree2").unwrap(), "my_tree2");
         assert!(key("5ce2b2").is_err());
         assert!(key("disk").is_err());
+        assert!(key("Scratch").is_err());
+        assert!(key("my-tree").is_err());
+        assert!(key("twelve_chars").is_err());
         // falcon's vnic name for the builder must fit illumos' 31 chars.
-        let vnic =
-            format!("vb_{}_{}_vn_vnic0", key("5ce2b2c").unwrap(), super::NODE);
-        assert!(vnic.len() <= 31, "{vnic}");
+        for k in ["5ce2b2c", "eleven_char"] {
+            let vnic =
+                format!("vb_{}_{}_vn_vnic0", key(k).unwrap(), super::NODE);
+            assert!(vnic.len() <= 31, "{vnic}");
+        }
     }
 }

@@ -378,13 +378,22 @@ builder image and does a full build. Several builders can be up at once,
 memory permitting (in isolated mode only one, as they share an address). The
 Helios host needs no Rust toolchain or git for any of this.
 
-Commands other than `up` take the commit optionally: without it they act on
-the only builder that is up.
+A builder can also be named instead of tied to a commit: `up` with a name (a
+lowercase letter, then up to 10 lowercase letters, digits or `_`) boots a
+builder that never checks anything out. Its first `up` starts from the most
+recently used builder's checkout, and `sync` replaces it with your tree. Use
+it for a tree that isn't on GitHub, such as one you rsync from another
+machine.
+
+Commands other than `up` take the commit or name optionally: without it they
+act on the only builder that is up.
 
 [source,sh]
 ----
 pfexec voxel builder up <sha>                  # boot <sha>'s builder, checked out at <sha>
 pfexec voxel builder up <sha> --force          # discard uncommitted changes in its checkout
+pfexec voxel builder up scratch                # a named builder; its checkout is left alone
+pfexec voxel builder sync ~/omicron --rev scratch  # ... fill it from a local tree
 pfexec voxel builder login [<sha>]             # root shell in the builder
 pfexec voxel builder sync /path/to/omicron     # push a local tree into /work/omicron
 pfexec voxel builder build [<sha>]             # build, package, bake voxel-cp-<sha>

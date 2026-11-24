@@ -53,6 +53,17 @@ most recently used builder's disk, so cargo's caches carry over; an existing
 different image stops it; `voxel destroy` first. The builder's checkout must
 be clean, or pass `engage --force` to discard its changes.
 
+For a tree that isn't on GitHub, give heading a named builder instead of a
+sha. It builds `voxel-cp-<name>` from whatever the builder holds, with no
+checkout, and rebuilds it on every `engage` unless a rack is already up on
+it:
+
+```sh
+pfexec voxel builder up scratch
+voxel builder sync ~/omicron --rev scratch   # or rsync into /work/omicron
+pfexec voxel heading scratch engage
+```
+
 ### Building the archive yourself
 
 `cargo xtask dist` builds exactly what CI publishes (CI runs this command),

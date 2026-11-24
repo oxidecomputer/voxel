@@ -118,9 +118,11 @@ enum Cmd {
     /// Set course for omicron REV: build whatever images are missing (frr,
     /// builder, `voxel-cp-<rev>` in the builder), point `image.cp` at it,
     /// `launch --emu`, `status` and `commtest`. Steps already done are
-    /// skipped. Without `engage`, print the plan.
+    /// skipped. Given a named builder instead, build `voxel-cp-<name>` from
+    /// its tree as it stands. Without `engage`, print the plan.
     Heading {
-        /// omicron commit sha.
+        /// omicron commit sha, or the name of a builder (`voxel builder up
+        /// <name>`) whose tree to build.
         rev: String,
         #[command(subcommand)]
         engage: Option<HeadingCmd>,
@@ -240,6 +242,7 @@ enum HeadingCmd {
     /// Make it so. Needs root (`pfexec`).
     Engage {
         /// Discard uncommitted changes in the builder's omicron checkout.
+        /// Has no effect with a named builder, which is never checked out.
         #[arg(long)]
         force: bool,
     },
@@ -262,11 +265,15 @@ enum ConfigCmd {
 
 #[derive(Subcommand)]
 enum BuilderCmd {
-    /// Boot the builder for an omicron commit and check it out. Its first
-    /// `up` copies the most recently used builder's disk (warm caches), or
-    /// clones the builder image if there is none; later ones reuse the disk.
+    /// Boot the builder for an omicron commit and check it out, or a named
+    /// builder whose checkout is left alone (fill it with `builder sync`).
+    /// Its first `up` copies the most recently used builder's disk (warm
+    /// caches), or clones the builder image if there is none; later ones
+    /// reuse the disk.
     Up {
-        /// omicron commit sha; names the builder by its first 7 digits.
+        /// omicron commit sha, naming the builder by its first 7 digits; or
+        /// a builder name (a lowercase letter, then up to 10 lowercase
+        /// letters, digits or '_').
         rev: String,
         /// Discard uncommitted changes in the checkout.
         #[arg(long)]
@@ -280,7 +287,7 @@ enum BuilderCmd {
     },
     /// Halt a builder. The disk is kept unless --destroy.
     Down {
-        /// The builder's omicron sha; optional if only one is up.
+        /// The builder's omicron sha or name; optional if only one is up.
         rev: Option<String>,
         /// Destroy the disk and its snapshots too.
         #[arg(long)]
@@ -291,12 +298,12 @@ enum BuilderCmd {
     },
     /// List the builders, or show one's state, checkout and snapshots.
     Status {
-        /// The builder's omicron sha.
+        /// The builder's omicron sha or name.
         rev: Option<String>,
     },
     /// Open a root shell in a builder.
     Login {
-        /// The builder's omicron sha; optional if only one is up.
+        /// The builder's omicron sha or name; optional if only one is up.
         rev: Option<String>,
     },
     /// Push a local omicron checkout into a builder's (target/ and out/
@@ -305,16 +312,17 @@ enum BuilderCmd {
         /// The omicron checkout to push.
         #[arg(value_parser = abs_path)]
         dir: Utf8PathBuf,
-        /// The builder's omicron sha; optional if only one is up.
+        /// The builder's omicron sha or name; optional if only one is up.
         #[arg(long)]
         rev: Option<String>,
     },
     /// Build and package omicron in a builder, then bake `voxel-cp-<label>`.
     Build {
-        /// The builder's omicron sha; optional if only one is up.
+        /// The builder's omicron sha or name; optional if only one is up.
         rev: Option<String>,
         /// Image label; the image is named `voxel-cp-<label>`. Defaults to
-        /// the builder's sha. (Not `--name`: that is the global rack name.)
+        /// the builder's sha or name. (Not `--name`: that is the global rack
+        /// name.)
         #[arg(long)]
         label: Option<String>,
     },
@@ -322,7 +330,7 @@ enum BuilderCmd {
     Snap {
         /// Snapshot label.
         label: String,
-        /// The builder's omicron sha; optional if only one is up.
+        /// The builder's omicron sha or name; optional if only one is up.
         #[arg(long)]
         rev: Option<String>,
     },
@@ -330,7 +338,7 @@ enum BuilderCmd {
     Restore {
         /// Snapshot label.
         label: String,
-        /// The builder's omicron sha; optional if there is one builder.
+        /// The builder's omicron sha or name; optional if there is one builder.
         #[arg(long)]
         rev: Option<String>,
     },
@@ -1148,6 +1156,10 @@ mod tests {
         assert!(matches!(
             parse(&["up", "5ce2b2c", "--force"]).unwrap(),
             BuilderCmd::Up { ref rev, force: true, .. } if rev == "5ce2b2c"
+        ));
+        assert!(matches!(
+            parse(&["sync", "/tmp", "--rev", "scratch"]).unwrap(),
+            BuilderCmd::Sync { rev: Some(ref r), .. } if r == "scratch"
         ));
         assert!(matches!(
             parse(&["down"]).unwrap(),

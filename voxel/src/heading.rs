@@ -2,8 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `voxel heading <rev> [engage]`: everything from a fresh install to a
-//! commtest-verified `--emu` rack running omicron `<rev>`.
+//! `voxel heading <rev|name> [engage]`: everything from a fresh install to a
+//! commtest-verified `--emu` rack running omicron `<rev>`, or whatever tree
+//! the named builder `<name>` holds.
 //!
 //! The steps are the ones an operator would otherwise run by hand: the frr
 //! and builder images, a `voxel-cp-<rev>` image built in the builder,
@@ -14,6 +15,12 @@
 //! one when there is one, so the builder image is only needed for the very
 //! first, and not at all once the cp image exists. Without `engage` it only
 //! prints the plan.
+//!
+//! A named builder (see `builder`) is never checked out: its tree arrives by
+//! `voxel builder sync` or rsync and can change at any time, so its
+//! `voxel-cp-<name>` image is rebuilt on every engage. The one exception is a
+//! rack already up on that image, which is kept; `voxel destroy` it to
+//! rebuild.
 
 use crate::builder::Builder;
 use crate::commtest;
@@ -34,6 +41,10 @@ pub(crate) struct Opts<'a> {
 
 /// What the course needs and which parts of it already exist.
 struct Plan {
+    /// The builder's key: the rev's first 7 digits, or the builder name.
+    key: String,
+    /// A named builder, whose tree heading builds as it finds it.
+    named: bool,
     frr: String,
     frr_ready: bool,
     builder: String,
@@ -49,20 +60,37 @@ struct Plan {
 
 impl Plan {
     fn new(cfg: &VoxelConfig, rev: &str) -> Result<Self> {
+        let (key, sha) = crate::builder::parse_id(rev)?;
+        let named = sha.is_none();
+        if named && !Builder::new(cfg.clone(), rev)?.exists()? {
+            bail!(
+                "no builder {key}; `pfexec voxel builder up {key}`, then fill \
+                 it with `voxel builder sync <dir> --rev {key}` or rsync"
+            );
+        }
         let frr = cfg.image.frr_image();
         let builder = cfg.builder_image();
-        let cp = cp_image(rev);
-        let cp_ready = image_exists(&cp);
+        let cp = cp_image(&key);
+        let cp_selected = cfg.image.cp_image() == cp;
+        let rack_up = rack_up(cfg);
+        let cp_ready = match named {
+            // The tree may have changed since the last build; only a rack
+            // running the image keeps it.
+            true => rack_up && cp_selected && image_exists(&cp),
+            false => image_exists(&cp),
+        };
         let builder_ready = image_exists(&builder);
         let builder_needed = !cp_ready
             && !builder_ready
             && Builder::new(cfg.clone(), rev)?.needs_image()?;
         Ok(Self {
+            key,
+            named,
             frr_ready: image_exists(&frr),
             builder_ready,
             cp_ready,
-            cp_selected: cfg.image.cp_image() == cp,
-            rack_up: rack_up(cfg),
+            cp_selected,
+            rack_up,
             builder_needed,
             frr,
             builder,
@@ -72,7 +100,10 @@ impl Plan {
 
     fn print(&self, rev: &str) {
         let mark = |done: bool| if done { "done" } else { "todo" };
-        println!("heading: omicron {rev}");
+        match self.named {
+            true => println!("heading: builder {rev}'s omicron tree"),
+            false => println!("heading: omicron {rev}"),
+        }
         println!("  [{}] frr image {}", mark(self.frr_ready), self.frr);
         let builder = match (self.builder_ready, self.builder_needed) {
             (true, _) => "done",
@@ -80,11 +111,18 @@ impl Plan {
             (false, false) => "skip",
         };
         println!("  [{builder}] builder image {}", self.builder);
+        let note = match (self.named, self.cp_ready) {
+            (true, true) => {
+                "; the rack is up on it, `voxel destroy` to rebuild".to_string()
+            }
+            (true, false) => ", rebuilt from its current tree".to_string(),
+            (false, _) => String::new(),
+        };
         println!(
-            "  [{}] cp image {} (built in builder {})",
+            "  [{}] cp image {} (built in builder {}{note})",
             mark(self.cp_ready),
             self.cp,
-            &rev[..7]
+            self.key
         );
         println!("  [{}] image.cp = {}", mark(self.cp_selected), self.cp);
         let launch = match (self.rack_up, self.cp_selected) {
@@ -100,7 +138,6 @@ impl Plan {
 
 pub(crate) async fn run(o: Opts<'_>) -> Result<()> {
     let rev = o.rev;
-    check_rev(rev)?;
     let cfg = crate::load_config(o.config_path)?;
     let plan = Plan::new(&cfg, rev)?;
     plan.print(rev);
@@ -160,12 +197,20 @@ pub(crate) async fn run(o: Opts<'_>) -> Result<()> {
     if !plan.cp_ready {
         step(&format!("building {} in the builder", plan.cp));
         let b = Builder::new(cfg.clone(), rev)?;
-        if b.is_up()? {
-            // `up` is what checks out the rev, so cycle a running builder.
-            b.down(false, false).await?;
+        if b.is_named() {
+            // Nothing to check out: build the tree as it is.
+            if !b.is_up()? {
+                b.up(false, false, false).await?;
+                back()?;
+            }
+        } else {
+            if b.is_up()? {
+                // `up` is what checks out the rev, so cycle a running builder.
+                b.down(false, false).await?;
+            }
+            b.up(o.force, false, false).await?;
+            back()?;
         }
-        b.up(o.force, false, false).await?;
-        back()?;
         // The builder halts once the packaged tree is pulled, so it and the
         // bake VM never hold the host's memory at the same time.
         b.build(label(&plan.cp, "voxel-cp-")?, true).await?;
@@ -213,7 +258,10 @@ pub(crate) async fn run(o: Opts<'_>) -> Result<()> {
             passthrough: &[],
         },
     )?;
-    step(&format!("arrived: omicron {rev}"));
+    match plan.named {
+        true => step(&format!("arrived: builder {rev}'s tree")),
+        false => step(&format!("arrived: omicron {rev}")),
+    }
     Ok(())
 }
 
@@ -221,24 +269,11 @@ fn step(what: &str) {
     eprintln!("[voxel] heading: {what}");
 }
 
-/// The cp image for a rev: `voxel-cp-<first 7>`, the shape `image.cp_commit`
-/// reads back to find the checkout.
-fn cp_image(rev: &str) -> String {
-    format!("voxel-cp-{}", &rev[..rev.len().min(7)])
-}
-
-/// Commit shas only: the image is named by the sha, and a branch name would
-/// silently keep its old image after the branch moves.
-fn check_rev(rev: &str) -> Result<()> {
-    if rev.len() < 7
-        || rev.len() > 40
-        || !rev.chars().all(|c| c.is_ascii_hexdigit())
-    {
-        bail!(
-            "heading takes an omicron commit sha (7-40 hex digits), not {rev:?}"
-        );
-    }
-    Ok(())
+/// The cp image for a builder key: `voxel-cp-<first 7>` for a rev, the
+/// shape `image.cp_commit` reads back to find the checkout, or
+/// `voxel-cp-<name>` for a named builder.
+fn cp_image(key: &str) -> String {
+    format!("voxel-cp-{key}")
 }
 
 /// The `<label>` of an image named `<prefix><label>`, which is all the image
@@ -275,14 +310,12 @@ mod tests {
 
     #[test]
     fn revs_and_names() {
-        assert!(check_rev("5ce2b2c").is_ok());
-        assert!(check_rev("5ce2b2c132de306765c8aad0df9d1cd0d55d4021").is_ok());
-        assert!(check_rev("main").is_err());
-        assert!(check_rev("5ce2b2").is_err());
+        let key = |id| crate::builder::key(id).unwrap();
         assert_eq!(
-            cp_image("5ce2b2c132de306765c8aad0df9d1cd0d55d4021"),
+            cp_image(&key("5ce2b2c132de306765c8aad0df9d1cd0d55d4021")),
             "voxel-cp-5ce2b2c"
         );
+        assert_eq!(cp_image(&key("scratch")), "voxel-cp-scratch");
         assert_eq!(label("voxel-frr-proto", "voxel-frr-").unwrap(), "proto");
         assert!(label("my-frr", "voxel-frr-").is_err());
     }
