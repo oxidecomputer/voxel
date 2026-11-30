@@ -560,12 +560,31 @@ fn patch_sled_config(underlay: &[String], tuf: bool) -> Result<()> {
         }
     }
     // Copy the support shell section from the installed config, if present.
-    // A sled-agent without the field rejects it.
+    // No-op without the field in sled-agent
     if let Ok(installed) = fs::read_to_string(INSTALLED_CFG)
         && let Ok(installed) = installed.parse::<toml_edit::DocumentMut>()
         && let Some(sush) = installed.get("sush")
     {
         doc["sush"] = sush.clone();
+        // list staging anchors as production for lab-signed jobs
+        // TODO: allow sp-emu to communicate it when in use
+        let staging: Vec<String> = sush
+            .get("staging_trust_anchors")
+            .and_then(|a| a.as_array())
+            .map(|a| {
+                a.iter().filter_map(|v| v.as_str()).map(String::from).collect()
+            })
+            .unwrap_or_default();
+        if let Some(production) = doc["sush"]
+            .get_mut("production_trust_anchors")
+            .and_then(|a| a.as_array_mut())
+        {
+            for anchor in staging {
+                if !production.iter().any(|p| p.as_str() == Some(&anchor)) {
+                    production.push(anchor);
+                }
+            }
+        }
     }
     fs::write(PATCHED_CFG, doc.to_string())
         .with_context(|| format!("write {PATCHED_CFG}"))?;
