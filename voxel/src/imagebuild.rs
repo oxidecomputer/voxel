@@ -268,7 +268,10 @@ pub(crate) async fn create_builder(
 pub(crate) fn fresh_dir(dir: Utf8PathBuf) -> Result<Utf8PathBuf> {
     if dir.exists() {
         std::fs::remove_dir_all(&dir).with_context(|| {
-            format!("clear {dir} (owned by another user? remove it with pfexec rm -rf)")
+            format!(
+                "clear {dir} (owned by another user? remove it with {} rm -rf)",
+                crate::util::AS_ROOT
+            )
         })?;
     }
     std::fs::create_dir_all(&dir).with_context(|| format!("mkdir {dir}"))?;
@@ -455,7 +458,7 @@ pub(crate) fn propolis_alive(dir: &Utf8Path, name: &str) -> bool {
         return false;
     };
     // Signal 0 tests for existence without delivering anything.
-    Command::new("pfexec")
+    Command::new(crate::util::AS_ROOT)
         .args(["kill", "-0", &pid])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -469,7 +472,7 @@ pub(crate) fn propolis_alive(dir: &Utf8Path, name: &str) -> bool {
 pub(crate) fn hyperstop(dir: &Utf8Path, name: &str) {
     let pidfile = dir.join(format!("{name}.pid"));
     if let Some(pid) = read_pidfile(dir, name) {
-        let _ = Command::new("pfexec")
+        let _ = Command::new(crate::util::AS_ROOT)
             .args(["kill", "-9", &pid])
             .stderr(std::process::Stdio::null())
             .status();
@@ -481,7 +484,7 @@ pub(crate) fn hyperstop(dir: &Utf8Path, name: &str) {
     {
         let uuid = uuid.trim();
         if !uuid.is_empty() {
-            let _ = Command::new("pfexec")
+            let _ = Command::new(crate::util::AS_ROOT)
                 .args(["bhyvectl", "--destroy", &format!("--vm={uuid}")])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())

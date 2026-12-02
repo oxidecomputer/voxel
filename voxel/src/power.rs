@@ -557,8 +557,17 @@ pub(crate) fn up_all(
 pub(crate) fn down_all(cfg: &VoxelConfig) {
     for rack in 0..cfg.topology.racks() {
         let f = fmri(rack);
-        crate::sp_host::probe("pfexec", &["svcadm", "disable", "-s", &f]);
-        crate::sp_host::probe("pfexec", &["svccfg", "delete", "-f", &f]);
-        crate::sp_host::probe("pfexec", &["rm", "-f", &manifest_path(rack)]);
+        crate::sp_host::probe(
+            crate::util::AS_ROOT,
+            &["svcadm", "disable", "-s", &f],
+        );
+        crate::sp_host::probe(
+            crate::util::AS_ROOT,
+            &["svccfg", "delete", "-f", &f],
+        );
+        crate::sp_host::probe(
+            crate::util::AS_ROOT,
+            &["rm", "-f", &manifest_path(rack)],
+        );
     }
 }

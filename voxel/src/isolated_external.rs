@@ -34,6 +34,9 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use voxel_config::External;
 
+/// The command that runs another as root: sudo on Linux, pfexec on illumos.
+const AS_ROOT: &str = crate::util::AS_ROOT;
+
 /// Etherstub carrying the isolated segment. Distinct from the how-to-run
 /// `fake_external_stub0` name so a manually plumbed fake network can coexist.
 pub(crate) const STUB: &str = "voxel_ext_stub0";
@@ -107,15 +110,15 @@ impl DryRun {
 
 fn run(dry_run: bool, args: &[&str]) -> anyhow::Result<()> {
     if dry_run {
-        eprintln!("+ pfexec {}", args.join(" "));
+        eprintln!("+ {AS_ROOT} {}", args.join(" "));
         return Ok(());
     }
-    let st = Command::new("pfexec")
+    let st = Command::new(AS_ROOT)
         .args(args)
         .status()
-        .with_context(|| format!("spawning pfexec {}", args.join(" ")))?;
+        .with_context(|| format!("spawning {AS_ROOT} {}", args.join(" ")))?;
     if !st.success() {
-        bail!("pfexec {} failed ({st})", args.join(" "));
+        bail!("{AS_ROOT} {} failed ({st})", args.join(" "));
     }
     Ok(())
 }
@@ -232,7 +235,7 @@ fn nat_rules(uplink: &str, subnet: &str) -> [String; 2] {
 fn nat_loaded(uplink: &str, subnet: &str) -> bool {
     // Match on the rule prefix only. `ipnat -l` prints the target normalized
     // (`0/32` becomes `0.0.0.0/32`), so the full rule text would never match.
-    probe_out("pfexec", &["ipnat", "-l"])
+    probe_out(crate::util::AS_ROOT, &["ipnat", "-l"])
         .is_some_and(|l| l.contains(&format!("map {uplink} {subnet}")))
 }
 
@@ -265,7 +268,7 @@ fn pipe_nat(
         );
         return Ok(());
     }
-    let mut child = Command::new("pfexec")
+    let mut child = Command::new(crate::util::AS_ROOT)
         .args(args)
         .stdin(Stdio::piped())
         .spawn()

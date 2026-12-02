@@ -281,7 +281,7 @@ pub(crate) async fn on(
     let out = std::fs::File::create(node_file(node, "out"))?;
     let err = std::fs::File::create(node_file(node, "err"))?;
     // Run propolis in its own process contract, outside the caller's.
-    let ctrun = Command::new("pfexec")
+    let ctrun = Command::new(crate::util::AS_ROOT)
         .args(["ctrun", "-l", "child"])
         .args([bin.as_str(), "run", bootrom.as_str(), "[::]:0"])
         .env("RUST_BACKTRACE", "FULL")

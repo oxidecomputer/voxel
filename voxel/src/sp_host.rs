@@ -72,14 +72,15 @@ fn probe_out(cmd: &str, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Run a mutating host command under pfexec.
+/// Run a mutating host command as root.
 pub(crate) fn run(args: &[&str]) -> anyhow::Result<()> {
-    let st = Command::new("pfexec")
+    let cmd = format!("{} {}", crate::util::AS_ROOT, args.join(" "));
+    let st = Command::new(crate::util::AS_ROOT)
         .args(args)
         .status()
-        .with_context(|| format!("spawn pfexec {}", args.join(" ")))?;
+        .with_context(|| format!("spawn {cmd}"))?;
     if !st.success() {
-        bail!("pfexec {} failed ({st})", args.join(" "));
+        bail!("{cmd} failed ({st})");
     }
     Ok(())
 }
@@ -560,13 +561,13 @@ pub(crate) fn fmri(rack: usize, port: u16) -> String {
 
 /// Restart one SP, so it picks up new flash or a changed environment.
 pub(crate) fn restart(rack: usize, port: u16) -> bool {
-    probe("pfexec", &["svcadm", "restart", &fmri(rack, port)])
+    probe(crate::util::AS_ROOT, &["svcadm", "restart", &fmri(rack, port)])
 }
 
 /// Enable or disable one SP's SMF instance.
 pub(crate) fn set_enabled(rack: usize, port: u16, on: bool) -> bool {
     let verb = if on { "enable" } else { "disable" };
-    probe("pfexec", &["svcadm", verb, "-s", &fmri(rack, port)])
+    probe(crate::util::AS_ROOT, &["svcadm", verb, "-s", &fmri(rack, port)])
 }
 
 /// Restart every SP in a rack's fleet, returning how many were restarted.
@@ -577,7 +578,7 @@ pub(crate) fn restart_rack(rack: usize) -> usize {
     };
     out.split_whitespace()
         .filter(|f| f.starts_with(&prefix))
-        .filter(|f| probe("pfexec", &["svcadm", "restart", f]))
+        .filter(|f| probe(crate::util::AS_ROOT, &["svcadm", "restart", f]))
         .count()
 }
 
@@ -686,7 +687,7 @@ pub(crate) fn up(
     // Idempotent: a relaunch re-adds the same address, and ipadm refuses to
     // create over an existing addrobj.
     let obj = format!("{link}/{}", addrobj(rack));
-    probe("pfexec", &["ipadm", "delete-addr", &obj]);
+    probe(crate::util::AS_ROOT, &["ipadm", "delete-addr", &obj]);
     run(&[
         "ipadm",
         "create-addr",
@@ -706,7 +707,10 @@ pub(crate) fn up(
     for s in cfg.sleds().iter().filter(|s| s.rack == rack && s.scrimlet) {
         let dest = s.bootstrap_subnet();
         let via = voxel_config::config::sp_scrimlet_addr(rack, s.index);
-        probe("pfexec", &["route", "delete", "-inet6", &dest, &via]);
+        probe(
+            crate::util::AS_ROOT,
+            &["route", "delete", "-inet6", &dest, &via],
+        );
         run(&["route", "add", "-inet6", &dest, &via]).with_context(|| {
             format!("route {dest} back to scrimlet {} via {via}", s.name)
         })?;
@@ -772,7 +776,10 @@ fn delete_route(dest: &str) {
     for line in out.lines() {
         let f: Vec<&str> = line.split_whitespace().collect();
         if f.first() == Some(&dest) && f.len() >= 2 {
-            probe("pfexec", &["route", "delete", "-inet6", dest, f[1]]);
+            probe(
+                crate::util::AS_ROOT,
+                &["route", "delete", "-inet6", dest, f[1]],
+            );
         }
     }
 }
@@ -786,8 +793,8 @@ pub(crate) fn down(cfg: &voxel_config::VoxelConfig, rack: usize) {
     let prefix = format!("{SVC}:r{rack}sp");
     if let Some(out) = probe_out("svcs", &["-H", "-o", "fmri", SVC]) {
         for fmri in out.split_whitespace().filter(|f| f.starts_with(&prefix)) {
-            probe("pfexec", &["svcadm", "disable", "-s", fmri]);
-            probe("pfexec", &["svccfg", "delete", "-f", fmri]);
+            probe(crate::util::AS_ROOT, &["svcadm", "disable", "-s", fmri]);
+            probe(crate::util::AS_ROOT, &["svccfg", "delete", "-f", fmri]);
         }
     }
     // The addrobj name is unique per rack, so find whichever link carries it.
@@ -795,10 +802,10 @@ pub(crate) fn down(cfg: &voxel_config::VoxelConfig, rack: usize) {
     if let Some(out) = probe_out("ipadm", &["show-addr", "-p", "-o", "addrobj"])
     {
         for a in out.split_whitespace().filter(|a| a.ends_with(&obj)) {
-            probe("pfexec", &["ipadm", "delete-addr", a]);
+            probe(crate::util::AS_ROOT, &["ipadm", "delete-addr", a]);
         }
     }
-    probe("pfexec", &["rm", "-f", &manifest_path(rack)]);
+    probe(crate::util::AS_ROOT, &["rm", "-f", &manifest_path(rack)]);
 }
 
 /// The host link a rack's fleet address goes on: the voxel-managed segment in
