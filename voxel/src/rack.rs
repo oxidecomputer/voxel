@@ -79,8 +79,20 @@ pub(crate) async fn cmd_route(
     Ok(())
 }
 
-/// Physical RAM in GiB from prtconf -m, which reports MB.
+/// Physical RAM in GiB from prtconf -m, which reports MB. Linux reports kB in
+/// /proc/meminfo.
 fn physical_ram_gb() -> Option<u64> {
+    if cfg!(target_os = "linux") {
+        return std::fs::read_to_string("/proc/meminfo")
+            .ok()?
+            .lines()
+            .find_map(|l| l.strip_prefix("MemTotal:"))?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()
+            .map(|kb| kb >> 20);
+    }
     probe_out("prtconf", &["-m"])?
         .trim()
         .parse::<u64>()
@@ -116,6 +128,14 @@ fn memory_preflight(cfg: &VoxelConfig) -> anyhow::Result<()> {
 
 /// The host's default-route interface, None without a default route.
 fn default_route_iface() -> Option<String> {
+    if cfg!(target_os = "linux") {
+        // `default via 10.0.0.1 dev eth0 proto dhcp ...`
+        return probe_out("ip", &["-4", "-o", "route", "show", "default"])?
+            .split_whitespace()
+            .skip_while(|t| *t != "dev")
+            .nth(1)
+            .map(str::to_string);
+    }
     probe_out(crate::net::ROUTE, &["-n", "get", "default"])?
         .lines()
         .find_map(|l| l.trim().strip_prefix("interface:"))

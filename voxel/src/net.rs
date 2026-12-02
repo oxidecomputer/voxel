@@ -475,6 +475,21 @@ pub(crate) async fn set_external_route(
     // successful add), so we key off printed output and re-read the table to
     // confirm the final state.
     let dest = prefix.split('/').next().unwrap_or(prefix);
+    if cfg!(target_os = "linux") {
+        // `replace` swaps out whatever route the prefix had in one step
+        let set = std::process::Command::new(crate::util::AS_ROOT)
+            .args(["ip", "route", "replace", prefix, "via", &ip])
+            .output()
+            .context("ip route replace")?;
+        if !set.status.success() {
+            anyhow::bail!(
+                "ip route replace {prefix} via {ip}: {}",
+                String::from_utf8_lossy(&set.stderr).trim()
+            );
+        }
+        info!(d.log, "external route set: {} -> {} (ce)", prefix, ip);
+        return Ok(());
+    }
     for gw in route_gateways(dest) {
         let _ = std::process::Command::new(ROUTE)
             .args(["delete", prefix, &gw])
