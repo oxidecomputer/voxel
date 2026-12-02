@@ -350,9 +350,38 @@ pub(crate) fn cmd_image(
             // of a shell pipeline; this is the minimal fix for #57.
             let (default_out, pipe) = if *raw {
                 // Portable raw disk image: dd the snapshot's zvol through xz.
-                let volsize = zvol_size(&format!("{dataset}/img/{name}"))?;
+                let volume = format!("{dataset}/img/{name}");
+                let volsize = zvol_size(&volume)?;
                 let count = volsize.div_ceil(1 << 20);
-                let zvol = format!("/dev/zvol/rdsk/{snap}");
+                let zvol = crate::zfs::zvol_dev("rdsk", &snap);
+                if cfg!(target_os = "linux") {
+                    // Linux makes no device node for a snapshot unless its
+                    // volume asks, and udev makes it some time after that.
+                    let set = std::process::Command::new(crate::util::AS_ROOT)
+                        .args(["zfs", "set", "snapdev=visible", &volume])
+                        .status()
+                        .with_context(|| {
+                            format!("zfs set snapdev=visible {volume}")
+                        })?;
+                    if !set.success() {
+                        bail!(
+                            "zfs set snapdev=visible {volume} failed ({set})"
+                        );
+                    }
+                    let mut waited = 0;
+                    while !std::path::Path::new(&zvol).exists() {
+                        if waited == 100 {
+                            bail!(
+                                "{zvol} did not appear within 10 seconds of \
+                                 setting snapdev=visible on {volume}"
+                            );
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(
+                            100,
+                        ));
+                        waited += 1;
+                    }
+                }
                 (
                     format!("{name}.raw.xz"),
                     format!(

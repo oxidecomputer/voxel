@@ -354,9 +354,12 @@ fn stage_host_os(name: &str, node: &str, slot: &str) -> anyhow::Result<()> {
     const SECTOR: u64 = 4096;
     const BOOT_IMAGE_MAGIC: u32 = 0x1deb0075;
     let index = if slot == "B" { 1 } else { 0 };
-    let zvol = format!(
-        "/dev/zvol/dsk/{}/topo/{name}/{node}-M2{index}",
-        crate::image::falcon_dataset()
+    let zvol = crate::zfs::zvol_dev(
+        "dsk",
+        &format!(
+            "{}/topo/{name}/{node}-M2{index}",
+            crate::image::falcon_dataset()
+        ),
     );
     if !Utf8Path::new(&zvol).exists() {
         return Ok(());

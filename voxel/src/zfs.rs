@@ -70,6 +70,16 @@ fn zfs(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Device node of a zvol or snapshot. illumos has a raw (`rdsk`) and a block
+/// (`dsk`) node per volume and Linux has one.
+pub(crate) fn zvol_dev(kind: &str, name: &str) -> String {
+    if cfg!(target_os = "linux") {
+        format!("/dev/zvol/{name}")
+    } else {
+        format!("/dev/zvol/{kind}/{name}")
+    }
+}
+
 /// Whether a dataset or snapshot is present.
 pub(crate) fn zfs_exists(name: &str) -> bool {
     Command::new("zfs")

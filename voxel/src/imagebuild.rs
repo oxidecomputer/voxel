@@ -497,7 +497,7 @@ pub(crate) fn hyperstop(dir: &Utf8Path, name: &str) {
 /// into a staging dataset, renamed over the target only after it succeeds.
 fn capture(dataset: &str, image_name: &str) -> Result<()> {
     let node = Dataset::new(format!("{dataset}/topo/{DEPLOY}/{NODE}"))?;
-    let zvol = format!("/dev/zvol/rdsk/{}", node.as_str());
+    let zvol = zfs::zvol_dev("rdsk", node.as_str());
     if !Utf8Path::new(&zvol).exists() {
         bail!("node zvol not found at {zvol}");
     }

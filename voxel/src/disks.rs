@@ -166,8 +166,9 @@ pub(crate) fn attach(
             backend.clone(),
             Component::FileStorageBackend(FileStorageBackend {
                 // The raw (character) device, as falcon uses for boot disks.
-                path: format!(
-                    "/dev/zvol/rdsk/{dataset}/topo/{deployment}/{vol}"
+                path: crate::zfs::zvol_dev(
+                    "rdsk",
+                    &format!("{dataset}/topo/{deployment}/{vol}"),
                 ),
                 readonly: false,
                 block_size: BLOCK_SIZE,
