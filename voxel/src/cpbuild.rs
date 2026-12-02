@@ -421,7 +421,8 @@ pub(crate) async fn bake_cp(b: CpBake<'_>) -> Result<()> {
         }
     };
 
-    let network = builder_network(b.external)?;
+    let network =
+        builder_network(b.external, voxel_config::External::image_build_net)?;
     bake(BakeOpts {
         base_image: crate::imagebuild::HELIOS_BASE,
         role: "cp",
@@ -610,7 +611,8 @@ async fn create_cp_tuf(
     stage_agent(&SLED_INIT, &cargo_bay)?;
 
     // --- 6. bake ---------------------------------------------------------------
-    let network = builder_network(external)?;
+    let network =
+        builder_network(external, voxel_config::External::image_build_net)?;
     bake(BakeOpts {
         base_image: crate::imagebuild::HELIOS_BASE,
         role: "cp",

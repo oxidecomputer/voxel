@@ -205,14 +205,24 @@ impl External {
         Some(ip.to_string())
     }
 
-    /// Builder VM address: host_ip - 1 with subnet's prefix length. None if
-    /// either address is unusable.
+    /// Persistent builder VM address: host_ip - 1 with subnet's prefix
+    /// length. None if either address is unusable.
     pub fn builder_net(&self) -> Option<String> {
+        self.net_below_host(1)
+    }
+
+    /// Image-build VM address: host_ip - 2. An image is baked while the
+    /// persistent builder is still up, so the two cannot share one.
+    pub fn image_build_net(&self) -> Option<String> {
+        self.net_below_host(2)
+    }
+
+    fn net_below_host(&self, below: u32) -> Option<String> {
         let host: std::net::Ipv4Addr = self.host_ip.parse().ok()?;
         if !self.ip_is_usable(host) {
             return None;
         }
-        let prev = u32::from(host).checked_sub(1)?;
+        let prev = u32::from(host).checked_sub(below)?;
         let ip = std::net::Ipv4Addr::from(prev);
         if !self.ip_is_usable(ip) {
             return None;

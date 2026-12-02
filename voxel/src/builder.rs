@@ -193,7 +193,10 @@ impl Builder {
 
         let bay = imagebuild::fresh_dir(self.cargo_bay())?;
         stage_agent(&SLED_INIT, &bay)?;
-        let network = builder_network(Some(&self.cfg.external))?;
+        let network = builder_network(
+            Some(&self.cfg.external),
+            voxel_config::External::builder_net,
+        )?;
         imagebuild::stage_builder_net(&bay, network.static_address.as_deref())?;
         std::fs::write(bay.join("builder-image"), format!("{image}\n"))
             .context("stage builder-image")?;

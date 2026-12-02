@@ -57,19 +57,21 @@ pub(crate) struct BuilderNetwork {
 }
 
 /// Host side of an image build's network. Isolated mode runs no DHCP: the
-/// segment comes up here and the builder gets a static `host_ip - 1`.
+/// segment comes up here and the builder gets the static address `address`
+/// derives from the segment.
 pub(crate) fn builder_network(
     external: Option<&voxel_config::External>,
+    address: fn(&voxel_config::External) -> Option<String>,
 ) -> Result<BuilderNetwork> {
     let Some(x) = external.filter(|x| x.isolated()) else {
         return Ok(BuilderNetwork::default());
     };
     isolated_external::up(x, isolated_external::DryRun::No)
         .context("bringing up the isolated external segment for the builder")?;
-    let address = x.builder_net().with_context(|| {
+    let address = address(x).with_context(|| {
         format!(
             "cannot derive a usable isolated builder address below host_ip '{}' within \
-             subnet '{}'; choose a host_ip at least two addresses above the subnet network",
+             subnet '{}'; choose a host_ip at least three addresses above the subnet network",
             x.host_ip, x.subnet
         )
     })?;
@@ -208,7 +210,8 @@ pub(crate) async fn create_frr(
     external: Option<&voxel_config::External>,
     propolis_binary: Option<&str>,
 ) -> Result<()> {
-    let network = builder_network(external)?;
+    let network =
+        builder_network(external, voxel_config::External::image_build_net)?;
     let image_name = format!("voxel-frr-{version}");
     let cargo_bay = fresh_cargo_bay("vbuild-frr")?;
     stage_agent(&ROUTER_INIT, &cargo_bay)?;
@@ -239,7 +242,8 @@ pub(crate) async fn create_builder(
     omicron_rev: &str,
     propolis_binary: Option<&str>,
 ) -> Result<()> {
-    let network = builder_network(external)?;
+    let network =
+        builder_network(external, voxel_config::External::image_build_net)?;
     let image_name = format!("voxel-builder-{version}");
     let cargo_bay = fresh_cargo_bay("vbuild-builder")?;
     stage_agent(&SLED_INIT, &cargo_bay)?;
