@@ -367,7 +367,8 @@ pub fn build_control_plane_image() -> Result<()> {
         std::env::var("VOXEL_CP_VERSION").unwrap_or_else(|_| "unknown".into());
 
     bring_up_network()?;
-    pkg_install(&["tofino", "looker", "htop", "jq"])?;
+    // system/bhyve provides the vmm and viona drivers
+    pkg_install(&["tofino", "looker", "htop", "jq", "system/bhyve"])?;
 
     // TUF images stage prebuilt zones + GZ software; source builds stage the
     // whole omicron dir and unpack through omicron-package.

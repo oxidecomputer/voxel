@@ -26,6 +26,9 @@ Falcon settings resolve as: flag, then `voxel.toml`, then env, then built-in.
 | `routers` | list | `["ce", "cr1", "cr2"]` | Customer routers (boot the frr image). `ce` is the edge; `cr*` are transit. |
 | `sled_memory_gb` | int | `8` | Per-sled guest RAM. Gates how many sleds fit in physical RAM. |
 | `router_memory_gb` | int | `4` | Per-router guest RAM. |
+| `instances` | bool | `false` | Sleds get a VMM reservoir and U.2 disks sized for customer disks. Requires nested KVM on the host; launch refuses otherwise. Raise `sled_memory_gb` with it. |
+| `u2_disk_gb` | int | `20`, or `300` with `instances` | Per-U.2 disk size, sparse. Nexus reserves 250 GiB of each pool. On sp-sim racks the pools are files on the sled disk, bounded in total by `sled_disk_gb`. |
+| `vmm_reservoir_percentage` | int | `0`, or `40` with `instances` | Percent of sled RAM in the sled-agent VMM reservoir. |
 | `ce_external_ip` | string | unset | Static host-LAN address for `ce`. Unset means `ce` DHCPs and voxel reads the lease over serial. In isolated mode keep it outside the static node range (see `[external]`). |
 
 ## [image]

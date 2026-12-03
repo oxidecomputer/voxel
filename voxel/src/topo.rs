@@ -110,7 +110,14 @@ pub(crate) fn build_topo(
         let n = d.node(&s.name, &cp_img, 8, sled_mem);
         d.reserve(n, cfg.topology.sled_disk_gb as usize);
         // The zvols behind the NVMe devices are created at launch.
-        crate::disks::attach(&mut d, &dataset, name, &s, n)?;
+        crate::disks::attach(
+            &mut d,
+            &dataset,
+            name,
+            &s,
+            n,
+            cfg.topology.u2_disk_gb(),
+        )?;
         sleds.push((s, n));
     }
     let mut routers = Vec::new();
@@ -411,7 +418,13 @@ pub(crate) fn stage_config(
                 disks,
             )
             .with_interconnects(cfg.topology.interconnect_count_for(s.index))
+            .with_vmm_reservoir(cfg.topology.vmm_reservoir_percentage())
             .render(),
+        )?;
+        // Size of the pool vdev files voxel-init creates on sp-sim sleds
+        fs::write(
+            dir.join("vdev-size-gb"),
+            cfg.topology.u2_disk_gb().to_string(),
         )?;
     }
 

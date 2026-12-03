@@ -100,6 +100,25 @@ fn physical_ram_gb() -> Option<u64> {
         .map(|mb| mb / 1024)
 }
 
+/// Refuse topology.instances unless the host has nested KVM enabled.
+fn nesting_preflight(cfg: &VoxelConfig) -> anyhow::Result<()> {
+    if !cfg.topology.instances {
+        return Ok(());
+    }
+    // 1 or Y, depending on the vendor module
+    let nested = ["kvm_amd", "kvm_intel"].iter().any(|m| {
+        std::fs::read_to_string(format!("/sys/module/{m}/parameters/nested"))
+            .is_ok_and(|v| matches!(v.trim(), "1" | "Y"))
+    });
+    if !nested {
+        bail!(
+            "topology.instances requires nested KVM on the host (the nested \
+             parameter of kvm_amd or kvm_intel)"
+        );
+    }
+    Ok(())
+}
+
 /// Refuse a launch whose guest RAM plus kernel and ARC headroom exceeds physical
 /// RAM. Skipped when prtconf fails or VOXEL_SKIP_MEM_PREFLIGHT is set.
 fn memory_preflight(cfg: &VoxelConfig) -> anyhow::Result<()> {
@@ -253,6 +272,7 @@ pub(crate) async fn cmd_launch(
         );
     }
     memory_preflight(cfg)?;
+    nesting_preflight(cfg)?;
     // Nodes are staged with static addresses on the isolated segment, so it
     // must exist before any node boots.
     if cfg.external.isolated() {
@@ -284,8 +304,13 @@ pub(crate) async fn cmd_launch(
         }
         // Create the zvols on each loop iteration, since teardown's zfs destroy
         // -r of the topo dataset removes them.
-        disks::create_zvols(&image::falcon_dataset(), name, &sleds)
-            .context("creating sled disks")?;
+        disks::create_zvols(
+            &image::falcon_dataset(),
+            name,
+            &sleds,
+            cfg.topology.u2_disk_gb(),
+        )
+        .context("creating sled disks")?;
         let mut topo = build_topo(cfg, name)?;
         match topo.runner.launch().await {
             Ok(()) => break topo,

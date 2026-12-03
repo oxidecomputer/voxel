@@ -29,7 +29,6 @@ const FIRST_PCI_DEV: u8 = 16;
 /// their derived splits are both retained), which 20 GiB pools run out of
 /// mid-upgrade. Zvols are sparse, so this is a ceiling and not an allocation.
 const M2_SIZE_GB: u64 = 32;
-const U2_SIZE_GB: u64 = 20;
 
 /// 4 KiB LBA, matching the M.2s and U.2s in a real gimlet.
 const BLOCK_SIZE: u32 = 4096;
@@ -78,12 +77,12 @@ impl DiskDesc {
 }
 
 /// The disk complement of one sled, in a stable order.
-pub(crate) fn layout() -> Vec<DiskDesc> {
+pub(crate) fn layout(u2_size_gb: u64) -> Vec<DiskDesc> {
     let mut out = Vec::with_capacity(M2_COUNT + U2_COUNT);
     let mut pci_dev = FIRST_PCI_DEV;
     for (variant, count, size_gb) in [
         (Variant::M2, M2_COUNT, M2_SIZE_GB),
-        (Variant::U2, U2_COUNT, U2_SIZE_GB),
+        (Variant::U2, U2_COUNT, u2_size_gb),
     ] {
         for index in 0..count {
             out.push(DiskDesc { variant, index, size_gb, pci_dev });
@@ -109,9 +108,10 @@ pub(crate) fn create_zvols(
     dataset: &str,
     deployment: &str,
     sleds: &[SledDesc],
+    u2_size_gb: u64,
 ) -> Result<()> {
     for sled in sleds {
-        for disk in layout() {
+        for disk in layout(u2_size_gb) {
             let vol =
                 format!("{dataset}/topo/{deployment}/{}", disk.volume(sled));
             let size = format!("{}G", disk.size_gb);
@@ -151,6 +151,7 @@ pub(crate) fn attach(
     deployment: &str,
     sled: &SledDesc,
     _n: NodeRef,
+    u2_size_gb: u64,
 ) -> Result<()> {
     let node = d
         .deployment
@@ -159,7 +160,7 @@ pub(crate) fn attach(
         .find(|x| x.name == sled.name)
         .with_context(|| format!("node {} not in deployment", sled.name))?;
 
-    for disk in layout() {
+    for disk in layout(u2_size_gb) {
         let vol = disk.volume(sled);
         let backend = SpecKey::Name(format!("{vol}_backing"));
         node.components.insert(

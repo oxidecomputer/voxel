@@ -46,6 +46,8 @@ pub struct SledAgentConfig {
     pub data_links: crate::config::SledDataLinksSchema,
     /// Sled-agent disks config shape (see [`crate::config::SledDisksSchema`]).
     pub disks: crate::config::SledDisksSchema,
+    /// Percent of sled RAM in the VMM reservoir.
+    pub vmm_reservoir_percentage: u8,
 }
 
 impl SledAgentConfig {
@@ -67,7 +69,13 @@ impl SledAgentConfig {
             num_interconnects: 0,
             data_links,
             disks,
+            vmm_reservoir_percentage: 0,
         }
+    }
+
+    pub fn with_vmm_reservoir(mut self, percentage: u8) -> Self {
+        self.vmm_reservoir_percentage = percentage;
+        self
     }
 
     /// Size the scrimlet SoftNPU's ports for the live rack: a rear port per sled
@@ -182,7 +190,12 @@ impl SledAgentConfig {
         }
         writeln!(o).unwrap();
 
-        writeln!(o, "vmm_reservoir_percentage = 0").unwrap();
+        writeln!(
+            o,
+            "vmm_reservoir_percentage = {}",
+            self.vmm_reservoir_percentage
+        )
+        .unwrap();
         writeln!(o).unwrap();
 
         // Placeholder - gimlet-launch.sh patches data_link/data_links from the

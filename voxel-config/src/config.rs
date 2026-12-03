@@ -349,6 +349,16 @@ pub struct Topology {
     pub sled_disk_gb: u64,
     /// Per-router guest RAM, GiB (default 4).
     pub router_memory_gb: u64,
+    /// Sleds get a VMM reservoir and U.2 disks sized for customer disks.
+    /// Requires nested virtualization on the host.
+    pub instances: bool,
+    /// Per-U.2 disk size, GiB (default 20, or 300 with instances).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub u2_disk_gb: Option<u64>,
+    /// Percent of sled RAM in the VMM reservoir (default 0, or 40 with
+    /// instances).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vmm_reservoir_percentage: Option<u8>,
     /// Static host-LAN address added as a secondary on ce's uplink, giving the
     /// host route a stable nexthop. Unset -> read ce's DHCP lease over serial.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -366,8 +376,26 @@ impl Default for Topology {
             sled_memory_gb: 8,
             sled_disk_gb: 100,
             router_memory_gb: 4,
+            instances: false,
+            u2_disk_gb: None,
+            vmm_reservoir_percentage: None,
             ce_external_ip: None,
         }
+    }
+}
+
+impl Topology {
+    /// The instances default exceeds the 250 GiB Nexus reserves per pool.
+    pub fn u2_disk_gb(&self) -> u64 {
+        self.u2_disk_gb.unwrap_or(if self.instances { 300 } else { 20 })
+    }
+
+    pub fn vmm_reservoir_percentage(&self) -> u8 {
+        self.vmm_reservoir_percentage.unwrap_or(if self.instances {
+            40
+        } else {
+            0
+        })
     }
 }
 
