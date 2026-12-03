@@ -16,7 +16,7 @@ use crate::sys::{
     bring_up_network, builder_net, capture, note, replace_in_file, run,
     run_quiet, sleep2, wait_for_dns, warn,
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
 use indoc::indoc;
 use std::fs;
@@ -369,6 +369,24 @@ pub fn build_control_plane_image() -> Result<()> {
     bring_up_network()?;
     // system/bhyve provides the vmm and viona drivers
     pkg_install(&["tofino", "looker", "htop", "jq", "system/bhyve"])?;
+
+    // Replaces files the packages installed
+    let overlay = format!("{CARGO_BAY}/sled-overlay.tar");
+    if Utf8Path::new(&overlay).exists() {
+        let status = std::process::Command::new("tar")
+            .args(["xf", &overlay])
+            .current_dir("/")
+            .status()
+            .context("run tar for the sled overlay")?;
+        if !status.success() {
+            bail!("unpacking {overlay} failed: {status}");
+        }
+        // /platform modules are also in the boot archive
+        if !run("bootadm", &["update-archive"]) {
+            bail!("bootadm update-archive failed after the sled overlay");
+        }
+        println!("[voxel-init] unpacked sled overlay");
+    }
 
     // TUF images stage prebuilt zones + GZ software; source builds stage the
     // whole omicron dir and unpack through omicron-package.

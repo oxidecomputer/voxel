@@ -402,9 +402,21 @@ pub(crate) struct CpBake<'a> {
     pub propolis_binary: Option<&'a str>,
 }
 
+/// Stage the tar named by VOXEL_SLED_OVERLAY, if any, for the bake to unpack
+/// over the image root.
+fn stage_sled_overlay(cargo_bay: &Utf8Path) -> Result<()> {
+    if let Ok(overlay) = std::env::var("VOXEL_SLED_OVERLAY") {
+        eprintln!("[voxel] staging sled overlay from {overlay}");
+        std::fs::copy(&overlay, cargo_bay.join("sled-overlay.tar"))
+            .with_context(|| format!("stage {overlay} into the cargo-bay"))?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn bake_cp(b: CpBake<'_>) -> Result<()> {
     fetch_sidecar(b.root, &b.cargo_bay.join("sidecar"))?;
     stage_agent(&SLED_INIT, b.cargo_bay)?;
+    stage_sled_overlay(b.cargo_bay)?;
     // The firmware omicron pins, for `launch --emu`. Without it the image
     // still launches; an emulated fleet then needs --sp-firmware.
     let firmware = match crate::permslip::fetch_firmware(
@@ -609,6 +621,7 @@ async fn create_cp_tuf(
     // --- 5. sidecar-lite + the agent ------------------------------------------
     fetch_sidecar(&root, &cargo_bay.join("sidecar"))?;
     stage_agent(&SLED_INIT, &cargo_bay)?;
+    stage_sled_overlay(&cargo_bay)?;
 
     // --- 6. bake ---------------------------------------------------------------
     let network =
