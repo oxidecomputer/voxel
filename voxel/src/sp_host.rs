@@ -18,6 +18,7 @@ use anyhow::{Context, anyhow, bail};
 use camino::Utf8Path;
 use indicatif::{ProgressBar, ProgressStyle};
 use std::future::Future;
+use std::net::Ipv6Addr;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -183,6 +184,112 @@ fn manifest(
     s
 }
 
+// --- systemd, the Linux host's counterpart to SMF ----------------------------
+
+/// Where transient units are written. They do not outlive a host reboot.
+const UNIT_DIR: &str = "/run/systemd/system";
+
+/// One SP's systemd unit.
+fn unit(rack: usize, port: u16) -> String {
+    format!("voxel-sp-emu-{}.service", instance(rack, port))
+}
+
+/// The file holding one SP's environment, one NAME=value per line.
+fn env_file(rack: usize, port: u16) -> camino::Utf8PathBuf {
+    fleet_dir(rack).join("state").join(format!("{port}.env"))
+}
+
+/// Write a root-owned file by way of a temp file.
+fn install_file(dest: &str, body: &str) -> anyhow::Result<()> {
+    let name = dest.rsplit('/').next().unwrap_or(dest);
+    // The pid keeps two deployments from writing the one temp file.
+    let pid = std::process::id();
+    let tmp = crate::util::temp_dir().join(format!("voxel-{pid}-{name}"));
+    std::fs::write(&tmp, body).with_context(|| format!("write {tmp}"))?;
+    let copied = run(&["cp", tmp.as_str(), dest]);
+    let _ = std::fs::remove_file(&tmp);
+    copied
+}
+
+/// Install a systemd unit and start it. A unit already running is restarted.
+pub(crate) fn install_unit(name: &str, body: &str) -> anyhow::Result<()> {
+    install_file(&format!("{UNIT_DIR}/{name}"), body)?;
+    run(&["systemctl", "daemon-reload"])?;
+    run(&["systemctl", "restart", name])
+}
+
+/// Stop and delete the systemd units whose names start with a prefix.
+pub(crate) fn remove_units(prefix: &str) {
+    for name in units(prefix) {
+        probe(crate::util::AS_ROOT, &["systemctl", "stop", &name]);
+        probe(
+            crate::util::AS_ROOT,
+            &["rm", "-f", &format!("{UNIT_DIR}/{name}")],
+        );
+    }
+    probe(crate::util::AS_ROOT, &["systemctl", "daemon-reload"]);
+}
+
+/// The installed systemd units whose names start with a prefix.
+fn units(prefix: &str) -> Vec<String> {
+    let Ok(dir) = std::fs::read_dir(UNIT_DIR) else {
+        return Vec::new();
+    };
+    dir.filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.starts_with(prefix) && n.ends_with(".service"))
+        .collect()
+}
+
+/// A unit named with the prefix which another deployment installed, if
+/// there is one. Unit names say which rack and not which deployment, so each
+/// unit has `ours`, a line naming its deployment's workdir, to tell by.
+pub(crate) fn foreign_unit(prefix: &str, ours: &str) -> Option<String> {
+    units(prefix).into_iter().find(|name| {
+        std::fs::read_to_string(format!("{UNIT_DIR}/{name}"))
+            .is_ok_and(|body| !body.contains(ours))
+    })
+}
+
+/// A value fit to write into a unit file as it is. systemd would split or
+/// expand one which has whitespace or a character it gives a meaning to.
+pub(crate) fn unit_value<'a>(
+    what: &str,
+    value: &'a str,
+) -> anyhow::Result<&'a str> {
+    let special = |c: char| c.is_whitespace() || "%$\"'\\".contains(c);
+    if value.contains(special) {
+        bail!(
+            "{what} {value:?} cannot go in a systemd unit: it has whitespace \
+             or one of % $ \" ' \\"
+        );
+    }
+    Ok(value)
+}
+
+/// The line of an SP's unit which names its deployment's fleet directory.
+fn unit_exec(dir: &Utf8Path) -> String {
+    format!("ExecStart={dir}/sp-emu run a 0\n")
+}
+
+/// The systemd unit for one SP. The operator commands rewrite its
+/// environment file.
+fn unit_body(rack: usize, dir: &Utf8Path, port: u16) -> anyhow::Result<String> {
+    unit_value("the SP fleet directory", dir.as_str())?;
+    Ok(format!(
+        "[Unit]\n\
+         Description=voxel sp-emu {inst}\n\
+         [Service]\n\
+         {exec}\
+         WorkingDirectory={dir}/state/{port}\n\
+         EnvironmentFile={env}\n\
+         Restart=always\n\
+         RestartSec=1\n",
+        inst = instance(rack, port),
+        exec = unit_exec(dir),
+        env = env_file(rack, port),
+    ))
+}
+
 /// Whether `link` already carries an IPv6 link-local. Without one, ipadm
 /// rejects a global v6 address on that link.
 fn has_link_local(link: &str) -> bool {
@@ -308,6 +415,12 @@ fn resolve_bin(
     }
     if let Some(p) = find_in_path(name) {
         return Ok(p);
+    }
+    if cfg!(target_os = "linux") {
+        bail!(
+            "no {name}: set [sp].{key} or put {name} on PATH (the pinned \
+             build is an illumos binary)"
+        );
     }
     fetch_buildomat_bin(&pin(name)?, key).with_context(|| {
         format!(
@@ -570,17 +683,38 @@ pub(crate) fn fmri(rack: usize, port: u16) -> String {
 
 /// Restart one SP, so it picks up new flash or a changed environment.
 pub(crate) fn restart(rack: usize, port: u16) -> bool {
+    if cfg!(target_os = "linux") {
+        return probe(
+            crate::util::AS_ROOT,
+            &["systemctl", "restart", &unit(rack, port)],
+        );
+    }
     probe(crate::util::AS_ROOT, &["svcadm", "restart", &fmri(rack, port)])
 }
 
-/// Enable or disable one SP's SMF instance.
+/// Start or stop one SP's service.
 pub(crate) fn set_enabled(rack: usize, port: u16, on: bool) -> bool {
+    if cfg!(target_os = "linux") {
+        let verb = if on { "start" } else { "stop" };
+        return probe(
+            crate::util::AS_ROOT,
+            &["systemctl", verb, &unit(rack, port)],
+        );
+    }
     let verb = if on { "enable" } else { "disable" };
     probe(crate::util::AS_ROOT, &["svcadm", verb, "-s", &fmri(rack, port)])
 }
 
 /// Restart every SP in a rack's fleet, returning how many were restarted.
 pub(crate) fn restart_rack(rack: usize) -> usize {
+    if cfg!(target_os = "linux") {
+        return units(&format!("voxel-sp-emu-r{rack}sp"))
+            .iter()
+            .filter(|u| {
+                probe(crate::util::AS_ROOT, &["systemctl", "restart", u])
+            })
+            .count();
+    }
     let prefix = format!("{SVC}:r{rack}sp");
     let Some(out) = probe_out("svcs", &["-H", "-o", "fmri", SVC]) else {
         return 0;
@@ -601,14 +735,20 @@ pub(crate) fn flash_sp(
     image: &Utf8Path,
 ) -> anyhow::Result<()> {
     let bin = emu_bin(rack)?;
+    let unit = unit(rack, port);
     let fmri = fmri(rack, port);
-    run(&["svcadm", "disable", "-s", &fmri])?;
+    let (stop, start): (&[&str], &[&str]) = if cfg!(target_os = "linux") {
+        (&["systemctl", "stop", &unit], &["systemctl", "start", &unit])
+    } else {
+        (&["svcadm", "disable", "-s", &fmri], &["svcadm", "enable", &fmri])
+    };
+    run(stop)?;
     let flashed = Command::new(bin.as_str())
         .args(["flash", "a", image.as_str()])
         .env("SP_EMU_STATE_DIR", state_dir(rack, port).as_str())
         .status()
         .with_context(|| format!("spawn sp-emu flash for port {port}"))?;
-    let enabled = run(&["svcadm", "enable", &fmri]);
+    let enabled = run(start);
     if !flashed.success() {
         bail!("sp-emu flash failed for port {port} ({flashed})");
     }
@@ -618,6 +758,12 @@ pub(crate) fn flash_sp(
 /// One SP's SMF start/environment, as the whitespace-separated tokens svcprop
 /// prints. `None` when the instance is absent.
 pub(crate) fn read_env(rack: usize, port: u16) -> Option<String> {
+    if cfg!(target_os = "linux") {
+        return std::fs::read_to_string(env_file(rack, port))
+            .ok()
+            .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|s| !s.is_empty());
+    }
     probe_out("svcprop", &["-p", "start/environment", &fmri(rack, port)])
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -630,6 +776,15 @@ pub(crate) fn set_env(
     port: u16,
     tokens: &[String],
 ) -> anyhow::Result<()> {
+    if cfg!(target_os = "linux") {
+        let unit = unit(rack, port);
+        return install_file(
+            env_file(rack, port).as_str(),
+            &(tokens.join("\n") + "\n"),
+        )
+        .and_then(|_| run(&["systemctl", "restart", &unit]))
+        .with_context(|| format!("apply the new environment to {unit}"));
+    }
     let fmri = fmri(rack, port);
     let quoted: Vec<String> =
         tokens.iter().map(|t| format!("\"{t}\"")).collect();
@@ -677,37 +832,61 @@ pub(crate) fn up(
              [sp].emu_bin, sp-emu on PATH, or the pinned buildomat build"
         );
     }
-    // IPv6 refuses a global address on a link with no link-local ("Can't assign
-    // requested address"). Link-local only, so we never adopt a prefix the site
-    // LAN advertises. Every rack on this link shares it, so down() leaves it.
-    if !has_link_local(link) {
+    if cfg!(target_os = "linux") {
+        let units = format!("voxel-sp-emu-r{rack}sp");
+        if let Some(unit) = foreign_unit(&units, &unit_exec(&dir)) {
+            bail!(
+                "rack {rack}'s SP fleet on this host belongs to another \
+                 deployment ({unit} runs from another workdir); destroy that \
+                 deployment first"
+            );
+        }
+        // nodad skips duplicate address detection, which delays the first bind.
+        run(&[
+            "ip",
+            "-6",
+            "addr",
+            "replace",
+            &format!("{addr}/{prefix_len}"),
+            "dev",
+            link,
+            "nodad",
+        ])
+        .with_context(|| format!("add rack {rack} SP fleet address {addr}"))?;
+    } else {
+        // IPv6 refuses a global address on a link with no link-local ("Can't
+        // assign requested address"). Link-local only, so we never adopt a
+        // prefix the site LAN advertises. Every rack on this link shares it,
+        // so down() leaves it.
+        if !has_link_local(link) {
+            run(&[
+                "ipadm",
+                "create-addr",
+                "-t",
+                "-T",
+                "addrconf",
+                "-p",
+                "stateless=no,stateful=no",
+                &format!("{link}/voxelll"),
+            ])
+            .with_context(|| format!("add an IPv6 link-local on {link}"))?;
+        }
+        // Idempotent: a relaunch re-adds the same address, and ipadm refuses to
+        // create over an existing addrobj.
+        let obj = format!("{link}/{}", addrobj(rack));
+        probe(crate::util::AS_ROOT, &["ipadm", "delete-addr", &obj]);
         run(&[
             "ipadm",
             "create-addr",
             "-t",
             "-T",
-            "addrconf",
-            "-p",
-            "stateless=no,stateful=no",
-            &format!("{link}/voxelll"),
+            "static",
+            "-a",
+            &format!("{addr}/{prefix_len}"),
+            &obj,
         ])
-        .with_context(|| format!("add an IPv6 link-local on {link}"))?;
+        .with_context(|| format!("add rack {rack} SP fleet address {addr}"))?;
     }
-    // Idempotent: a relaunch re-adds the same address, and ipadm refuses to
-    // create over an existing addrobj.
-    let obj = format!("{link}/{}", addrobj(rack));
-    probe(crate::util::AS_ROOT, &["ipadm", "delete-addr", &obj]);
-    run(&[
-        "ipadm",
-        "create-addr",
-        "-t",
-        "-T",
-        "static",
-        "-a",
-        &format!("{addr}/{prefix_len}"),
-        &obj,
-    ])
-    .with_context(|| format!("add rack {rack} SP fleet address {addr}"))?;
 
     // A switch zone answers from its bootstrap address, not from the SP
     // network, so the host needs a route back to each scrimlet's bootstrap /64.
@@ -716,11 +895,16 @@ pub(crate) fn up(
     for s in cfg.sleds().iter().filter(|s| s.rack == rack && s.scrimlet) {
         let dest = s.bootstrap_subnet();
         let via = voxel_config::config::sp_scrimlet_addr(rack, s.index);
-        probe(
-            crate::util::AS_ROOT,
-            &["route", "delete", "-inet6", &dest, &via],
-        );
-        run(&["route", "add", "-inet6", &dest, &via]).with_context(|| {
+        let routed = if cfg!(target_os = "linux") {
+            run(&["ip", "-6", "route", "replace", &dest, "via", &via])
+        } else {
+            probe(
+                crate::util::AS_ROOT,
+                &["route", "delete", "-inet6", &dest, &via],
+            );
+            run(&["route", "add", "-inet6", &dest, &via])
+        };
+        routed.with_context(|| {
             format!("route {dest} back to scrimlet {} via {via}", s.name)
         })?;
     }
@@ -754,18 +938,36 @@ pub(crate) fn up(
         }
     }
 
-    let path = manifest_path(rack);
-    let body = manifest(rack, &dir, &addr, rot, &fleet);
-    let tmp = dir.join("voxel-sp-emu.xml");
-    std::fs::write(&tmp, body).with_context(|| format!("write {tmp}"))?;
-    run(&["cp", tmp.as_str(), &path])?;
-    let fmris: Vec<String> =
-        fleet.iter().map(|sp| fmri(rack, sp.base_port)).collect();
-    import_manifest(&path, &fmris).with_context(|| {
-        format!(
-            "sp-emu fleet NOT started for rack {rack}; MGS would find no SPs"
-        )
-    })?;
+    if cfg!(target_os = "linux") {
+        let ignition = ignition_table(&fleet);
+        for sp in &fleet {
+            let env: String = sp_env(&dir, &addr, rot, sp, &ignition)
+                .iter()
+                .map(|(k, v)| format!("{k}={v}\n"))
+                .collect();
+            install_file(env_file(rack, sp.base_port).as_str(), &env)?;
+            install_unit(
+                &unit(rack, sp.base_port),
+                &unit_body(rack, &dir, sp.base_port)?,
+            )
+            .with_context(|| {
+                format!("start the SP on port {}", sp.base_port)
+            })?;
+        }
+    } else {
+        let path = manifest_path(rack);
+        let body = manifest(rack, &dir, &addr, rot, &fleet);
+        let tmp = dir.join("voxel-sp-emu.xml");
+        std::fs::write(&tmp, body).with_context(|| format!("write {tmp}"))?;
+        run(&["cp", tmp.as_str(), &path])?;
+        let fmris: Vec<String> =
+            fleet.iter().map(|sp| fmri(rack, sp.base_port)).collect();
+        import_manifest(&path, &fmris).with_context(|| {
+            format!(
+                "sp-emu fleet NOT started for rack {rack}; MGS would find no SPs"
+            )
+        })?;
+    }
     let ports: Vec<u16> = fleet.iter().map(|sp| sp.base_port).collect();
     println!(
         "[voxel] rack {rack} SP fleet up on {addr} ({} SP(s): {ports:?})",
@@ -779,6 +981,10 @@ pub(crate) fn up(
 /// resolved link-local neighbour, so deleting by the address we created it with
 /// misses. route(8) will not delete by destination alone.
 fn delete_route(dest: &str) {
+    if cfg!(target_os = "linux") {
+        probe(crate::util::AS_ROOT, &["ip", "-6", "route", "del", dest]);
+        return;
+    }
     let Some(out) = probe_out("netstat", &["-rn", "-f", "inet6"]) else {
         return;
     };
@@ -793,11 +999,51 @@ fn delete_route(dest: &str) {
     }
 }
 
+/// The link and the address with its prefix length, as `ip -6 -o addr show`
+/// printed them on one line, if the address is the one given. The kernel
+/// prints an address in its shortest form, so the comparison is of values.
+fn link_addr(line: &str, want: Ipv6Addr) -> Option<(&str, &str)> {
+    // 19: voxel_ext0    inet6 fdb0:a840:25ff::1/64 scope global ...
+    let mut fields = line.split_whitespace();
+    let link = fields.nth(1)?;
+    let addr = fields.nth(1)?;
+    let (ip, _) = addr.split_once('/')?;
+    (ip.parse() == Ok(want)).then_some((link, addr))
+}
+
 /// Tear down one rack's fleet, leaving any other rack's alone. Best effort: a
 /// destroy must not fail because a piece was already gone.
 pub(crate) fn down(cfg: &voxel_config::VoxelConfig, rack: usize) {
+    let units = format!("voxel-sp-emu-r{rack}sp");
+    if cfg!(target_os = "linux")
+        && let Some(unit) = foreign_unit(&units, &unit_exec(&fleet_dir(rack)))
+    {
+        // Its address and routes are that deployment's as well.
+        eprintln!(
+            "[voxel] rack {rack}'s SP fleet left alone: {unit} belongs to \
+             another deployment"
+        );
+        return;
+    }
     for s in cfg.sleds().iter().filter(|s| s.rack == rack && s.scrimlet) {
         delete_route(&s.bootstrap_subnet());
+    }
+    if cfg!(target_os = "linux") {
+        remove_units(&units);
+        let host = voxel_config::config::sp_host_addr(rack);
+        let Ok(host) = host.parse::<Ipv6Addr>() else {
+            eprintln!("[voxel] {host} is not an address; it was not removed");
+            return;
+        };
+        if let Some(out) = probe_out("ip", &["-6", "-o", "addr", "show"]) {
+            for (link, addr) in out.lines().filter_map(|l| link_addr(l, host)) {
+                probe(
+                    crate::util::AS_ROOT,
+                    &["ip", "-6", "addr", "del", addr, "dev", link],
+                );
+            }
+        }
+        return;
     }
     let prefix = format!("{SVC}:r{rack}sp");
     if let Some(out) = probe_out("svcs", &["-H", "-o", "fmri", SVC]) {
@@ -823,6 +1069,11 @@ pub(crate) fn down(cfg: &voxel_config::VoxelConfig, rack: usize) {
 fn host_link(cfg: &voxel_config::VoxelConfig) -> anyhow::Result<String> {
     if cfg.external.isolated() {
         return Ok(crate::isolated_external::VNIC.to_string());
+    }
+    if cfg!(target_os = "linux") {
+        return crate::rack::default_route_iface().context(
+            "no default route: cannot tell which host link reaches the sleds' LAN",
+        );
     }
     let out = probe_out("netstat", &["-rn", "-f", "inet"])
         .context("read the host routing table")?;
@@ -869,6 +1120,30 @@ pub(crate) fn down_all(cfg: &voxel_config::VoxelConfig) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unit_value_refuses_what_systemd_would_alter() {
+        assert!(super::unit_value("path", "/home/a-b_c/vox.1").is_ok());
+        for bad in ["/my dir", "/100%", "/$HOME", "/a\"b", "/a'b", "/a\\b"] {
+            assert!(super::unit_value("path", bad).is_err(), "{bad}");
+        }
+    }
+
+    /// The kernel prints the fleet address shorter than voxel formats it.
+    #[test]
+    fn link_addr_compares_values() {
+        let host = voxel_config::config::sp_host_addr(0).parse().unwrap();
+        let line = "19: voxel_ext0    inet6 fdb0:a840:25ff::1/64 scope \
+                    global \\       valid_lft forever preferred_lft forever";
+        assert_eq!(
+            super::link_addr(line, host),
+            Some(("voxel_ext0", "fdb0:a840:25ff::1/64"))
+        );
+        let other =
+            "19: voxel_ext0    inet6 fdb0:a840:25ff:1::1/64 scope global";
+        assert_eq!(super::link_addr(other, host), None);
+        assert_eq!(super::link_addr("", host), None);
+    }
+
     // Every pins.toml entry must parse and carry a full git sha, so a bad
     // pin fails in CI rather than at fetch time on a user's box.
     #[test]

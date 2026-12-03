@@ -520,6 +520,55 @@ fn manifest(
     )
 }
 
+/// One rack's loop as a systemd unit on a Linux host.
+fn unit(rack: usize) -> String {
+    format!("voxel-power-{}.service", instance(rack))
+}
+
+/// The line of a loop's unit which names its deployment's workdir.
+fn unit_workdir(workdir: &Utf8Path) -> String {
+    format!("WorkingDirectory={workdir}\n")
+}
+
+/// The systemd unit for one rack's loop. The switch program override is
+/// handed on for the scrimlets the loop powers on.
+fn unit_body(
+    rack: usize,
+    exe: &Utf8Path,
+    config: &Utf8Path,
+    workdir: &Utf8Path,
+    name: &str,
+) -> anyhow::Result<String> {
+    use crate::sp_host::unit_value;
+    let mut env = format!(
+        "Environment=VOXEL_CONFIG={config}\n\
+         Environment=VOXEL_WORKDIR={workdir}\n\
+         Environment=VOXEL_NAME={name}\n",
+        config = unit_value("the config path", config.as_str())?,
+        workdir = unit_value("the workdir", workdir.as_str())?,
+        name = unit_value("the deployment name", name)?,
+    );
+    for key in ["FALCON_DATASET", "PROPOLIS_SOFTNPU_P4_PROGRAM"] {
+        if let Ok(v) = std::env::var(key) {
+            let v = unit_value(key, &v)?;
+            env.push_str(&format!("Environment={key}={v}\n"));
+        }
+    }
+    Ok(format!(
+        "[Unit]\n\
+         Description=voxel SP power loop {inst}\n\
+         [Service]\n\
+         ExecStart={exe} sp watch --rack {rack}\n\
+         {workdir}\
+         {env}\
+         Restart=always\n\
+         RestartSec=1\n",
+        inst = instance(rack),
+        exe = unit_value("the voxel binary path", exe.as_str())?,
+        workdir = unit_workdir(workdir),
+    ))
+}
+
 /// Install and start one rack's loop.
 fn up(rack: usize, config: &Utf8Path, name: &str) -> anyhow::Result<()> {
     let exe = std::env::current_exe().context("locate the voxel binary")?;
@@ -533,6 +582,23 @@ fn up(rack: usize, config: &Utf8Path, name: &str) -> anyhow::Result<()> {
     } else {
         workdir.join(config)
     };
+    if cfg!(target_os = "linux") {
+        let unit = unit(rack);
+        let ours = unit_workdir(&workdir);
+        if crate::sp_host::foreign_unit(&unit, &ours).is_some() {
+            anyhow::bail!(
+                "rack {rack}'s SP power loop on this host belongs to another \
+                 deployment ({unit} runs from another workdir); destroy that \
+                 deployment first"
+            );
+        }
+        crate::sp_host::install_unit(
+            &unit,
+            &unit_body(rack, &exe, &config, &workdir, name)?,
+        )?;
+        println!("[voxel] rack {rack} SP power loop up ({unit})");
+        return Ok(());
+    }
     let path = manifest_path(rack);
     let tmp = crate::util::temp_dir().join(format!("voxel-power-r{rack}.xml"));
     std::fs::write(&tmp, manifest(rack, &exe, &config, &workdir, name))
@@ -559,6 +625,26 @@ pub(crate) fn up_all(
 /// Stop and remove every rack's loop. Best effort. Called first in destroy.
 pub(crate) fn down_all(cfg: &VoxelConfig) {
     for rack in 0..cfg.topology.racks() {
+        if cfg!(target_os = "linux") {
+            let unit = unit(rack);
+            // The loop runs in the workdir, which is where destroy runs.
+            let ours = std::env::current_dir()
+                .ok()
+                .and_then(|d| camino::Utf8PathBuf::try_from(d).ok())
+                .map(|d| unit_workdir(&d));
+            match ours {
+                Some(ours)
+                    if crate::sp_host::foreign_unit(&unit, &ours).is_none() =>
+                {
+                    crate::sp_host::remove_units(&unit)
+                }
+                _ => eprintln!(
+                    "[voxel] rack {rack}'s SP power loop left alone: {unit} \
+                     belongs to another deployment"
+                ),
+            }
+            continue;
+        }
         let f = fmri(rack);
         crate::sp_host::probe(
             crate::util::AS_ROOT,

@@ -146,7 +146,7 @@ fn memory_preflight(cfg: &VoxelConfig) -> anyhow::Result<()> {
 }
 
 /// The host's default-route interface, None without a default route.
-fn default_route_iface() -> Option<String> {
+pub(crate) fn default_route_iface() -> Option<String> {
     if cfg!(target_os = "linux") {
         // `default via 10.0.0.1 dev eth0 proto dhcp ...`
         return probe_out("ip", &["-4", "-o", "route", "show", "default"])?
