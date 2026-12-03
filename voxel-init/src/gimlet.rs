@@ -231,15 +231,28 @@ impl SledDisk {
         if self.m2 { 0x11 + self.index as i64 } else { self.index as i64 }
     }
 
+    /// The chassis label of the bay, spelled as a gimlet labels it:
+    /// `N<index>` for a U.2, `M.2 East` and `M.2 West` for M.2 A and B. A
+    /// further M.2 is `M.2 <index>`.
+    fn location(&self) -> String {
+        match (self.m2, self.index) {
+            (false, n) => format!("N{n}"),
+            (true, 0) => "M.2 East".to_string(),
+            (true, 1) => "M.2 West".to_string(),
+            (true, n) => format!("M.2 {n}"),
+        }
+    }
+
     /// This disk as sled-agent's `UnparsedDisk`. `next_active_slot` is left
     /// out: it is an `Option`, and TOML has no null. `boot_m2` is the index of
     /// the boot M.2. The bay is written as both `slot` and `pcie_slot`
-    /// (renamed in omicron #11279).
+    /// (renamed in omicron #11279). `location` is required as of omicron
+    /// #11590.
     fn config_entry(&self, boot_m2: usize) -> String {
         format!(
             "{{ paths = {{ devfs_path = \"{devfs}\", \
              dev_path = \"/dev/dsk/{disk}\" }}, slot = {slot}, \
-             pcie_slot = {slot}, \
+             pcie_slot = {slot}, location = \"{location}\", \
              variant = \"{variant}\", identity = {{ vendor = \"Oxide\", \
              model = \"propolis-nvme\", serial = \"{serial}\" }}, \
              is_boot_disk = {boot}, firmware = {{ active_slot = 1, \
@@ -248,6 +261,7 @@ impl SledDisk {
             devfs = self.devfs_path,
             disk = self.disk,
             slot = self.slot(),
+            location = self.location(),
             variant = if self.m2 { "M2" } else { "U2" },
             serial = self.serial,
             boot = self.m2 && self.index == boot_m2,
@@ -1255,5 +1269,50 @@ fn park() -> ! {
     note("switch-enforcer-svc: parked");
     loop {
         std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn disk(m2: bool, index: usize) -> SledDisk {
+        SledDisk {
+            serial: "FAKE-SERIAL".to_string(),
+            m2,
+            index,
+            disk: "c9t9d9".to_string(),
+            devfs_path: "/devices/fake@0/blkdev@1,0".to_string(),
+        }
+    }
+
+    /// The rendered entry's `location`, `slot` and `pcie_slot` for one disk.
+    fn location_and_slots(d: &SledDisk) -> (String, i64, i64) {
+        let doc: toml_edit::DocumentMut =
+            format!("d = {}", d.config_entry(0)).parse().unwrap();
+        (
+            doc["d"]["location"].as_str().unwrap().to_string(),
+            doc["d"]["slot"].as_integer().unwrap(),
+            doc["d"]["pcie_slot"].as_integer().unwrap(),
+        )
+    }
+
+    #[test]
+    fn config_entry_names_each_bay() {
+        let expected = [
+            (true, 0, "M.2 East", 0x11),
+            (true, 1, "M.2 West", 0x12),
+            (false, 0, "N0", 0),
+            (false, 1, "N1", 1),
+            (false, 2, "N2", 2),
+            (false, 3, "N3", 3),
+            (false, 4, "N4", 4),
+        ];
+        for (m2, index, location, slot) in expected {
+            assert_eq!(
+                location_and_slots(&disk(m2, index)),
+                (location.to_string(), slot, slot)
+            );
+        }
     }
 }
