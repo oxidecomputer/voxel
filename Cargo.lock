@@ -2663,7 +2663,6 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 [[package]]
 name = "libnet"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/netadm-sys?branch=main#33fd10c84c2ccc8b8a22edca1756a519fd458e43"
 dependencies = [
  "anyhow",
  "cfg-if",

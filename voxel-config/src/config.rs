@@ -114,8 +114,8 @@ pub enum ExternalMode {
 pub struct External {
     /// lan (default; existing behavior) or isolated.
     pub mode: ExternalMode,
-    /// Physical link the isolated subnet NATs out of (e.g. igb0). Required
-    /// in isolated mode, and validated before use.
+    /// Link the isolated subnet NATs out of (e.g. igb0, or a topology zone's
+    /// VNIC). Required in isolated mode, and validated before use.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uplink: Option<String>,
     /// The isolated segment's subnet.

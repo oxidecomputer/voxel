@@ -829,14 +829,34 @@ fn build_script() -> String {
          . /work/env.sh\n\
          cd {GUEST_SRC}\n\
          export RUSTFLAGS='{}'\n\
+         {}\
          ./tools/install_builder_prerequisites.sh -y\n\
          ./tools/ci_download_softnpu_machinery\n\
          cargo build --release -p omicron-package -p xtask -p xtask-downloader\n\
          ./target/release/omicron-package -t default target create -p a4x2\n\
          ./target/release/omicron-package package\n",
-        cpbuild::OMICRON_RUSTFLAGS
+        cpbuild::OMICRON_RUSTFLAGS,
+        WAIT_BASELINE,
     )
 }
+
+/// The omicron1 brand's baseline service runs pkg at boot; pkg install in
+/// the prerequisites fails (exit 7) if it still holds the image lock.
+const WAIT_BASELINE: &str = "\
+svc=svc:/system/omicron/baseline:default
+if svcs \"$svc\" >/dev/null 2>&1; then
+    i=0
+    while :; do
+        case \"$(svcs -Ho state \"$svc\")\" in
+        online | disabled) break ;;
+        maintenance) echo \"$svc is in maintenance\" >&2; exit 1 ;;
+        esac
+        i=$((i + 1))
+        [ $i -le 300 ] || { echo \"timed out waiting for $svc\" >&2; exit 1; }
+        sleep 2
+    done
+fi
+";
 
 /// Copy `paths`, relative to the guest checkout, into `dest` with the host
 /// stage's rsync flags and no -R. A file lands at `dest/<basename>`, the

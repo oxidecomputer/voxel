@@ -51,6 +51,7 @@ mod topo;
 mod tufrepo;
 mod util;
 mod zfs;
+mod zone;
 
 #[derive(Parser)]
 #[command(
@@ -168,6 +169,15 @@ enum Cmd {
     Network {
         #[command(subcommand)]
         cmd: NetworkCmd,
+    },
+    /// Run topologies side by side on one host, each in its own zone.
+    ///
+    /// Run in the global zone, as root. Each zone gets a LAN VNIC, a
+    /// delegated dataset and a copy of this voxel configured for isolated
+    /// external networking; then voxel runs in the zone as on any host.
+    Zone {
+        #[command(subcommand)]
+        cmd: ZoneCmd,
     },
     /// Operate and manage the emulated SPs (`sp-emu`) of an `--emu` rack.
     Sp {
@@ -484,6 +494,61 @@ enum ExternalCmd {
     },
     /// Assert the whole path is live (uplink, links, NAT); PASS/FAIL per item.
     Check,
+}
+
+#[derive(Subcommand)]
+enum ZoneCmd {
+    /// Create a topology zone, or bring one back (after `down` or a host
+    /// reboot), and install this voxel in it.
+    Up {
+        /// Topology zone name (the zone is `voxel-<name>`).
+        #[arg(value_name = "NAME")]
+        zone: String,
+        /// Link the zone's LAN VNIC goes over (default: the link carrying the
+        /// default route).
+        #[arg(long)]
+        link: Option<String>,
+        /// Keys the zone's root accepts over ssh (default, on first `up`:
+        /// your ~/.ssh/authorized_keys, then root's).
+        #[arg(long, value_parser = abs_path)]
+        authorized_keys: Option<Utf8PathBuf>,
+        /// zfs pool for the zone's datasets (default: falcon's dataset's).
+        #[arg(long)]
+        pool: Option<String>,
+    },
+    /// Halt and remove a topology zone and its VNIC, keeping its datasets.
+    Down {
+        #[arg(value_name = "NAME")]
+        zone: String,
+        /// Take the zone down even with a rack running in it.
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        pool: Option<String>,
+    },
+    /// `down`, then destroy the zone's datasets: images, disks and workdir.
+    Destroy {
+        #[arg(value_name = "NAME")]
+        zone: String,
+        #[arg(long)]
+        force: bool,
+        /// Don't ask for confirmation.
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        pool: Option<String>,
+    },
+    /// List topology zones, including ones down with datasets left.
+    #[command(visible_alias = "list")]
+    Ls {
+        #[arg(long)]
+        pool: Option<String>,
+    },
+    /// Log into a topology zone's console shell (zlogin).
+    Login {
+        #[arg(value_name = "NAME")]
+        zone: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1010,6 +1075,27 @@ async fn main() -> Result<(), Error> {
                 }
                 BuilderCmd::Snap { label, rev } => pick(rev)?.snap(label).await,
                 BuilderCmd::Restore { label, rev } => pick(rev)?.restore(label),
+            }
+        }
+        Cmd::Zone { cmd } => {
+            let pool = |p: &Option<String>| {
+                p.clone().unwrap_or_else(zone::default_pool)
+            };
+            match cmd {
+                ZoneCmd::Up { zone, link, authorized_keys, pool: p } => {
+                    zone::Zone::new(zone, &pool(p))?
+                        .up(link.as_deref(), authorized_keys.as_deref())
+                }
+                ZoneCmd::Down { zone, force, pool: p } => {
+                    zone::Zone::new(zone, &pool(p))?.down(*force)
+                }
+                ZoneCmd::Destroy { zone, force, yes, pool: p } => {
+                    zone::Zone::new(zone, &pool(p))?.destroy(*force, *yes)
+                }
+                ZoneCmd::Ls { pool: p } => zone::list(&pool(p)),
+                ZoneCmd::Login { zone } => {
+                    zone::Zone::new(zone, &zone::default_pool())?.login()
+                }
             }
         }
         Cmd::Network { cmd } => match cmd {

@@ -511,6 +511,10 @@ impl Tunnel {
         let child = Command::new("ssh")
             .env("SSH_ASKPASS", &askpass)
             .env("SSH_ASKPASS_REQUIRE", "force")
+            // ssh runs the ProxyCommand with $SHELL, which a non-interactive
+            // zlogin into a topology zone sets with a trailing newline (an
+            // illumos zlogin bug). The command is plain sh.
+            .env("SHELL", "/bin/sh")
             .stdin(Stdio::null())
             // Attempts before the zone's sshd amendment lands fail by design
             // and would spam auth denials into the launch log; `dead()` drives

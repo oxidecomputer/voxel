@@ -844,6 +844,60 @@ with 4 sleds per rack allocates the same guest memory as a single rack with 8
 sleds (see <<scaling>>). Ensure your host has sufficient RAM and storage before
 increasing the rack count.
 
+== Topology Zones
+
+A host can also run several independent topologies side by side, each in its
+own `omicron1` zone. Voxel and falcon run inside the zone, so every
+topology has its own network stack, datalink names, external segment, and SP
+network. Each zone runs the default configuration without colliding with
+another.
+
+The host needs:
+
+- The `omicron1` zone brand (`system/zones/brand/omicron1`).
+- `network/ipfilter`: each zone NATs its rack's isolated external segment out
+  its own LAN VNIC.
+- A vmm driver that allows more than one VM per non-global zone. Add
+  `set vmm:vmm_zone_single_vm = 0` to `/etc/system` (Oxide bobsled images
+  ship this). `voxel zone up` warns if the host still limits zones to one VM.
+
+From the global zone, as root, create a zone:
+
+[source,sh]
+----
+pfexec voxel zone up r1
+----
+
+This creates a LAN VNIC over the default-route link (`--link` picks another)
+and the `fpool/voxel-zones/r1` datasets (`--pool` picks the pool). It then
+installs and boots `voxel-r1` and copies this voxel into it, configured
+for `isolated` external networking. The zone takes an address by DHCP, and
+root in the zone accepts your `authorized_keys` (`--authorized-keys` names
+another file). Then, in the zone:
+
+[source,sh]
+----
+ssh root@<zone address>
+voxel heading <omicron sha> engage
+----
+
+`/voxel` in the zone holds the voxel install, its config, and the
+workdir. Images and disks live on a dataset delegated to the zone. Both
+survive the zone itself. The zone root is recreated each time the zone comes
+up. A host reboot loses the zone configuration on a ramdisk host, but
+`voxel zone up r1` brings the zone back with the same address and state.
+
+[source,sh]
+----
+voxel zone ls                # every topology zone, including ones down
+voxel zone login r1          # zlogin
+pfexec voxel zone down r1    # halt and remove the zone, keeping its data
+pfexec voxel zone destroy r1 # also destroy its images, disks and workdir
+----
+
+The rack's external network is private to its zone, so reach the rack API
+from inside the zone.
+
 [[further-reading]]
 == Further Reading
 
