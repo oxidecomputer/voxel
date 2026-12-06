@@ -24,8 +24,9 @@ use crate::imagebuild::{
 };
 use crate::zfs;
 
-/// sidecar-lite pinned rev. TODO repin to main once zl/multicast merges.
-const SIDECAR_LITE_REV: &str = "6f3311e8acd7e7e95c167aab61188355a93afe72";
+/// sidecar-lite pinned rev. Its p4rs must agree with the one in the propolis
+/// that runs the scrimlet, which loads the program.
+const SIDECAR_LITE_REV: &str = "50525b3f83b8fbe5152b94912769741920ed6cff";
 const SIDECAR_URL: &str = "https://buildomat.eng.oxide.computer/public/file/oxidecomputer/sidecar-lite/release";
 
 /// Build flags matching the validated recipe for building omicron on Helios.
