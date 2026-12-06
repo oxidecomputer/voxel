@@ -202,13 +202,13 @@ dependencies = [
 
 [[package]]
 name = "async-trait"
-version = "0.1.89"
+version = "0.1.92"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9035ad2d096bed7955a320ee7e2230574d28fd3c3a0f186cbea1ff3c7eed5dbb"
+checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.118",
+ "syn 3.0.3",
 ]
 
 [[package]]
@@ -377,6 +377,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
+name = "bhyve_api"
+version = "0.0.0"
+source = "git+https://github.com/oxidecomputer/propolis?rev=c9e3a431bf882afa542ff299884c813cf66780c3#c9e3a431bf882afa542ff299884c813cf66780c3"
+dependencies = [
+ "bhyve_api_sys",
+ "libc",
+ "strum 0.26.3",
+]
+
+[[package]]
+name = "bhyve_api_sys"
+version = "0.0.0"
+source = "git+https://github.com/oxidecomputer/propolis?rev=c9e3a431bf882afa542ff299884c813cf66780c3#c9e3a431bf882afa542ff299884c813cf66780c3"
+dependencies = [
+ "libc",
+ "strum 0.26.3",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -390,6 +409,12 @@ name = "bit-vec"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
+
+[[package]]
+name = "bitflags"
+version = "1.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
 
 [[package]]
 name = "bitflags"
@@ -867,6 +892,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpuid_utils"
+version = "0.0.0"
+source = "git+https://github.com/oxidecomputer/propolis?rev=c9e3a431bf882afa542ff299884c813cf66780c3#c9e3a431bf882afa542ff299884c813cf66780c3"
+dependencies = [
+ "bhyve_api",
+ "bitflags 2.13.0",
+ "kvm_api",
+ "propolis_api_types 0.0.0 (git+https://github.com/oxidecomputer/propolis?rev=c9e3a431bf882afa542ff299884c813cf66780c3)",
+ "propolis_types 0.0.0 (git+https://github.com/oxidecomputer/propolis?rev=c9e3a431bf882afa542ff299884c813cf66780c3)",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -896,19 +934,6 @@ version = "0.1.0"
 source = "git+https://github.com/oxidecomputer/crucible?rev=290e462c098dd0d809753b3263a19dc10ee1c8a2#290e462c098dd0d809753b3263a19dc10ee1c8a2"
 dependencies = [
  "base64 0.23.1",
- "crucible-workspace-hack",
- "schemars 0.8.22",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "crucible-client-types"
-version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/crucible?rev=bd62980710dd3d6d3524aa7f6617127942b75002#bd62980710dd3d6d3524aa7f6617127942b75002"
-dependencies = [
- "base64 0.22.1",
  "crucible-workspace-hack",
  "schemars 0.8.22",
  "serde",
@@ -1616,7 +1641,7 @@ name = "gateway-messages"
 version = "0.1.0"
 source = "git+https://github.com/oxidecomputer/management-gateway-service?rev=c29e6832c4b230e361253bc9b5e1ae73413a124f#c29e6832c4b230e361253bc9b5e1ae73413a124f"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.0",
  "gateway-ereport-messages",
  "hubpack",
  "serde",
@@ -2434,6 +2459,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "kvm-bindings"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3819cba3d5b448587dbed4b186fb61b0a8d02c5eb88846c9463aa514afe61a8"
+dependencies = [
+ "vmm-sys-util",
+]
+
+[[package]]
+name = "kvm-ioctls"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7a59b7ac62625a405112180b56a99acb4498e1d18f5a7c0cd0916c79a076b0a"
+dependencies = [
+ "bitflags 2.13.0",
+ "kvm-bindings",
+ "libc",
+ "vmm-sys-util",
+]
+
+[[package]]
+name = "kvm_api"
+version = "0.0.0"
+source = "git+https://github.com/oxidecomputer/propolis?rev=c9e3a431bf882afa542ff299884c813cf66780c3#c9e3a431bf882afa542ff299884c813cf66780c3"
+dependencies = [
+ "kvm-bindings",
+ "kvm-ioctls",
+ "libc",
+ "vmm-sys-util",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2456,7 +2513,7 @@ source = "git+https://github.com/oxidecomputer/dlpi-sys#7bd1bc8027d31a257da7a864
 [[package]]
 name = "libfalcon"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/falcon?rev=7844ad970641155835d835ba1ac61eb1c0a1e20f#7844ad970641155835d835ba1ac61eb1c0a1e20f"
+source = "git+https://github.com/oxidecomputer/falcon?rev=76fec234947981a0c309ba3635bd943ed13225cf#76fec234947981a0c309ba3635bd943ed13225cf"
 dependencies = [
  "anstyle",
  "anyhow",
@@ -2465,6 +2522,7 @@ dependencies = [
  "cargo_toml",
  "clap",
  "colored",
+ "cpuid_utils",
  "futures",
  "indicatif",
  "libc",
@@ -2478,6 +2536,7 @@ dependencies = [
  "reqwest",
  "ron",
  "serde",
+ "serde_json",
  "sha2",
  "slog",
  "slog-async",
@@ -2871,7 +2930,7 @@ dependencies = [
  "omicron-workspace-hack",
  "oxnet",
  "parse-display",
- "progenitor-client 0.16.1",
+ "progenitor-client",
  "progenitor-extras",
  "rand 0.9.4",
  "regress 0.10.5",
@@ -3364,39 +3423,13 @@ dependencies = [
 
 [[package]]
 name = "progenitor"
-version = "0.15.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15bd395aa613c6491be9233fae4a870a35cd611655c0ef1cbaae7aa9e1c4c0e6"
-dependencies = [
- "progenitor-client 0.15.1",
- "progenitor-impl 0.15.1",
- "progenitor-macro 0.15.1",
-]
-
-[[package]]
-name = "progenitor"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34c1ae9a579ea631276daef15ee3b5c872f90860a1b54d5b6df72aa189881fc7"
 dependencies = [
- "progenitor-client 0.16.1",
- "progenitor-impl 0.16.1",
- "progenitor-macro 0.16.1",
-]
-
-[[package]]
-name = "progenitor-client"
-version = "0.15.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6aa13eb6d9499a851512ec8fa3280f586be059682da4f05d953924be45d736f0"
-dependencies = [
- "bytes",
- "futures-core",
- "percent-encoding",
- "reqwest",
- "serde",
- "serde_json",
- "serde_urlencoded",
+ "progenitor-client",
+ "progenitor-impl",
+ "progenitor-macro",
 ]
 
 [[package]]
@@ -3422,32 +3455,10 @@ checksum = "cf70fd39ab9e9cbf6cfddcd7da96f36aed98c0ef85226d9a0b7d369f7f1f3472"
 dependencies = [
  "backon",
  "http",
- "progenitor-client 0.16.1",
+ "progenitor-client",
  "reqwest",
  "slog",
  "tokio",
-]
-
-[[package]]
-name = "progenitor-impl"
-version = "0.15.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d9fbe5a1aa114c6c7c507a30ebeb0b12de383edab951ea27300210a3841917c"
-dependencies = [
- "heck 0.5.0",
- "http",
- "indexmap 2.14.0",
- "openapiv3",
- "proc-macro2",
- "quote",
- "regex",
- "schemars 0.8.22",
- "serde",
- "serde_json",
- "syn 3.0.3",
- "thiserror 2.0.18",
- "typify",
- "unicode-ident",
 ]
 
 [[package]]
@@ -3474,31 +3485,13 @@ dependencies = [
 
 [[package]]
 name = "progenitor-macro"
-version = "0.15.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dccde5096e96f6a57e16af4a4ac575755d5973f0c1bd4e6b7b86808932a33408"
-dependencies = [
- "openapiv3",
- "proc-macro2",
- "progenitor-impl 0.15.1",
- "quote",
- "schemars 0.8.22",
- "serde",
- "serde_json",
- "serde_tokenstream 0.3.0",
- "serde_yaml",
- "syn 3.0.3",
-]
-
-[[package]]
-name = "progenitor-macro"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2eddb119cb80c48f5c0c03b9efa4e8b0d5419df6b65a91c7a938f29485c93255"
 dependencies = [
  "openapiv3",
  "proc-macro2",
- "progenitor-impl 0.16.1",
+ "progenitor-impl",
  "quote",
  "schemars 0.8.22",
  "serde",
@@ -3511,10 +3504,10 @@ dependencies = [
 [[package]]
 name = "propolis-api-types-versions"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=12b00ba88d088e0c61b2d4d26f765fc83f6a76b8#12b00ba88d088e0c61b2d4d26f765fc83f6a76b8"
+source = "git+https://github.com/oxidecomputer/propolis?rev=c9e3a431bf882afa542ff299884c813cf66780c3#c9e3a431bf882afa542ff299884c813cf66780c3"
 dependencies = [
- "crucible-client-types 0.1.0 (git+https://github.com/oxidecomputer/crucible?rev=bd62980710dd3d6d3524aa7f6617127942b75002)",
- "propolis_types 0.0.0 (git+https://github.com/oxidecomputer/propolis?rev=12b00ba88d088e0c61b2d4d26f765fc83f6a76b8)",
+ "crucible-client-types",
+ "propolis_types 0.0.0 (git+https://github.com/oxidecomputer/propolis?rev=c9e3a431bf882afa542ff299884c813cf66780c3)",
  "schemars 0.8.22",
  "serde",
  "thiserror 1.0.69",
@@ -3526,7 +3519,7 @@ name = "propolis-api-types-versions"
 version = "0.0.0"
 source = "git+https://github.com/oxidecomputer/propolis?rev=d37f11bd60afa1abb122792282fa863a52fb4690#d37f11bd60afa1abb122792282fa863a52fb4690"
 dependencies = [
- "crucible-client-types 0.1.0 (git+https://github.com/oxidecomputer/crucible?rev=290e462c098dd0d809753b3263a19dc10ee1c8a2)",
+ "crucible-client-types",
  "propolis_types 0.0.0 (git+https://github.com/oxidecomputer/propolis?rev=d37f11bd60afa1abb122792282fa863a52fb4690)",
  "schemars 0.8.22",
  "serde",
@@ -3537,15 +3530,15 @@ dependencies = [
 [[package]]
 name = "propolis-client"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=12b00ba88d088e0c61b2d4d26f765fc83f6a76b8#12b00ba88d088e0c61b2d4d26f765fc83f6a76b8"
+source = "git+https://github.com/oxidecomputer/propolis?rev=c9e3a431bf882afa542ff299884c813cf66780c3#c9e3a431bf882afa542ff299884c813cf66780c3"
 dependencies = [
  "async-trait",
  "base64 0.21.7",
- "crucible-client-types 0.1.0 (git+https://github.com/oxidecomputer/crucible?rev=bd62980710dd3d6d3524aa7f6617127942b75002)",
+ "crucible-client-types",
  "futures",
- "progenitor 0.15.1",
- "progenitor-client 0.15.1",
- "propolis-api-types-versions 0.0.0 (git+https://github.com/oxidecomputer/propolis?rev=12b00ba88d088e0c61b2d4d26f765fc83f6a76b8)",
+ "progenitor",
+ "progenitor-client",
+ "propolis-api-types-versions 0.0.0 (git+https://github.com/oxidecomputer/propolis?rev=c9e3a431bf882afa542ff299884c813cf66780c3)",
  "rand 0.9.4",
  "reqwest",
  "schemars 0.8.22",
@@ -3561,16 +3554,25 @@ dependencies = [
 [[package]]
 name = "propolis_api_types"
 version = "0.0.0"
+source = "git+https://github.com/oxidecomputer/propolis?rev=c9e3a431bf882afa542ff299884c813cf66780c3#c9e3a431bf882afa542ff299884c813cf66780c3"
+dependencies = [
+ "crucible-client-types",
+ "propolis-api-types-versions 0.0.0 (git+https://github.com/oxidecomputer/propolis?rev=c9e3a431bf882afa542ff299884c813cf66780c3)",
+]
+
+[[package]]
+name = "propolis_api_types"
+version = "0.0.0"
 source = "git+https://github.com/oxidecomputer/propolis?rev=d37f11bd60afa1abb122792282fa863a52fb4690#d37f11bd60afa1abb122792282fa863a52fb4690"
 dependencies = [
- "crucible-client-types 0.1.0 (git+https://github.com/oxidecomputer/crucible?rev=290e462c098dd0d809753b3263a19dc10ee1c8a2)",
+ "crucible-client-types",
  "propolis-api-types-versions 0.0.0 (git+https://github.com/oxidecomputer/propolis?rev=d37f11bd60afa1abb122792282fa863a52fb4690)",
 ]
 
 [[package]]
 name = "propolis_types"
 version = "0.0.0"
-source = "git+https://github.com/oxidecomputer/propolis?rev=12b00ba88d088e0c61b2d4d26f765fc83f6a76b8#12b00ba88d088e0c61b2d4d26f765fc83f6a76b8"
+source = "git+https://github.com/oxidecomputer/propolis?rev=c9e3a431bf882afa542ff299884c813cf66780c3#c9e3a431bf882afa542ff299884c813cf66780c3"
 dependencies = [
  "schemars 0.8.22",
  "serde",
@@ -3593,7 +3595,7 @@ checksum = "4b45fcc2344c680f5025fe57779faef368840d0bd1f42f216291f0dc4ace4744"
 dependencies = [
  "bit-set",
  "bit-vec",
- "bitflags",
+ "bitflags 2.13.0",
  "num-traits",
  "rand 0.9.4",
  "rand_chacha 0.9.0",
@@ -3819,7 +3821,7 @@ version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.0",
 ]
 
 [[package]]
@@ -3961,7 +3963,7 @@ version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4147b952f3f819eca0e99527022f7d6a8d05f111aeb0a62960c74eb283bec8fc"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.0",
  "once_cell",
  "serde",
  "serde_derive",
@@ -4017,7 +4019,7 @@ version = "0.38.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fdb5bc1ae2baa591800df16c9ca78619bf65c0488b41b96ccec5d11220d8c154"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.0",
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
@@ -4030,7 +4032,7 @@ version = "1.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6fe4565b9518b83ef4f91bb47ce29620ca828bd32cb7e408f0062e9930ba190"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.0",
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
@@ -4289,7 +4291,7 @@ version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.0",
  "core-foundation 0.10.1",
  "core-foundation-sys",
  "libc",
@@ -4659,7 +4661,7 @@ dependencies = [
  "omicron-workspace-hack",
  "oxnet",
  "propolis-api-types-versions 0.0.0 (git+https://github.com/oxidecomputer/propolis?rev=d37f11bd60afa1abb122792282fa863a52fb4690)",
- "propolis_api_types",
+ "propolis_api_types 0.0.0 (git+https://github.com/oxidecomputer/propolis?rev=d37f11bd60afa1abb122792282fa863a52fb4690)",
  "schemars 0.8.22",
  "serde",
  "serde_json",
@@ -5064,7 +5066,7 @@ version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a13f3d0daba03132c0aa9767f98351b3488edc2c100cda2d2ec2b04f3d8d3c8b"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.0",
  "core-foundation 0.9.4",
  "system-configuration-sys",
 ]
@@ -5529,7 +5531,7 @@ version = "0.6.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4cfcf7e2740e6fc6d4d688b4ef00650406bb94adf4731e43c096c3a19fe40840"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.0",
  "bytes",
  "futures-util",
  "http",
@@ -5895,6 +5897,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "vmm-sys-util"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "506c62fdf617a5176827c2f9afbcf1be155b03a9b4bf9617a60dbc07e3a1642f"
+dependencies = [
+ "bitflags 1.3.2",
+ "libc",
+]
+
+[[package]]
 name = "voxel"
 version = "0.9.0"
 dependencies = [
@@ -6131,7 +6143,7 @@ dependencies = [
  "omicron-uuid-kinds",
  "omicron-workspace-hack",
  "oxnet",
- "progenitor 0.16.1",
+ "progenitor",
  "progenitor-extras",
  "regress 0.10.5",
  "reqwest",
