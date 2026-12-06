@@ -85,13 +85,56 @@ pub(crate) fn run(args: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// One SP's sp-emu environment.
+///
+/// sp-emu serves the switch0 view on `SP_EMU_BRIDGE` and the switch1 view on
+/// the next port, which is exactly the pair `mgs::switch_config` emits for the
+/// two switch slots. The host power bridge is on the port after that pair.
+/// `SP_EMU_WALL_TICK` paces the SP's clock by the wall clock. `SP_EMU_IDLE_MS`
+/// is the idle throttle period.
+fn sp_env(
+    dir: &Utf8Path,
+    addr: &str,
+    rot: bool,
+    sp: &voxel_config::sp::Sp,
+    ignition: &str,
+) -> Vec<(&'static str, String)> {
+    let mut env = vec![
+        ("SP_EMU_STATE_DIR", format!("{dir}/state/{}", sp.base_port)),
+        ("SP_EMU_BOARD", board_of(sp).to_string()),
+        ("SP_EMU_BRIDGE", format!("[{addr}]:{}", sp.base_port)),
+        ("SP_EMU_VPD_SERIAL", sp.serial.to_string()),
+        ("SP_EMU_NO_DEBUG", "1".to_string()),
+        ("SP_EMU_HOST_POWER", format!("[{addr}]:{}", sp.power_port())),
+        ("SP_EMU_IDLE_MS", "1".to_string()),
+        ("SP_EMU_WALL_TICK", "400000".to_string()),
+    ];
+    if sp.role == voxel_config::sp::SpRole::Sidecar {
+        env.push(("SP_EMU_IGNITION", ignition.to_string()));
+    }
+    if let Some(part) = &sp.part_number {
+        env.push(("SP_EMU_VPD_PART", part.to_string()));
+    }
+    if rot {
+        env.push(("SP_EMU_ROT_FLASH", format!("{dir}/rot.image")));
+        if dir.join("bootleby.zip").exists() {
+            env.push(("SP_EMU_ROT_BOOTLEBY", format!("{dir}/bootleby.zip")));
+        } else {
+            env.push(("SP_EMU_ROT_NO_BOOTLEBY", "1".to_string()));
+        }
+    }
+    env
+}
+
+/// The ignition table every sidecar SP is given.
+fn ignition_table(fleet: &[&voxel_config::sp::Sp]) -> String {
+    let entries: Vec<String> =
+        fleet.iter().map(|sp| sp.ignition_entry()).collect();
+    entries.join(",")
+}
+
 /// The SMF manifest for one rack's fleet. Each SP runs `sp-emu run a 0` in the
-/// foreground so startd's contract owns it (restart on crash, reboot safe), and
-/// binds `SP_EMU_BRIDGE` at the rack's fleet address: sp-emu serves the switch0
-/// view there and the switch1 view on the next port, which is exactly the pair
-/// `mgs::switch_config` emits for the two switch slots. The host power bridge
-/// is on the port after that pair. `SP_EMU_WALL_TICK` paces the SP's clock by
-/// the wall clock. `SP_EMU_IDLE_MS` is the idle throttle period.
+/// foreground so startd's contract owns it (restart on crash, reboot safe).
 fn manifest(
     rack: usize,
     dir: &Utf8Path,
@@ -108,56 +151,22 @@ fn manifest(
          \x20   <service_fmri value=\"svc:/milestone/multi-user:default\"/>\n\
          \x20 </dependency>\n"
     );
-    let ignition: Vec<String> =
-        fleet.iter().map(|sp| sp.ignition_entry()).collect();
-    let ignition = ignition.join(",");
+    let ignition = ignition_table(fleet);
     for sp in fleet {
         let inst = instance(rack, sp.base_port);
         let state = format!("{dir}/state/{}", sp.base_port);
-        let board = board_of(sp);
         // working_directory keeps sp-emu's cwd-relative RoT archive extraction
         // inside this instance's state dir instead of scattering it at /.
         s.push_str(&format!(
             "  <instance name=\"{inst}\" enabled=\"true\">\n\
              \x20   <exec_method type=\"method\" name=\"start\" exec=\"{dir}/sp-emu run a 0\" timeout_seconds=\"0\">\n\
              \x20     <method_context working_directory=\"{state}\">\n\
-             \x20       <method_environment>\n\
-             \x20         <envvar name=\"SP_EMU_STATE_DIR\" value=\"{state}\"/>\n\
-             \x20         <envvar name=\"SP_EMU_BOARD\" value=\"{}\"/>\n\
-             \x20         <envvar name=\"SP_EMU_BRIDGE\" value=\"[{addr}]:{}\"/>\n\
-             \x20         <envvar name=\"SP_EMU_VPD_SERIAL\" value=\"{}\"/>\n\
-             \x20         <envvar name=\"SP_EMU_NO_DEBUG\" value=\"1\"/>\n\
-             \x20         <envvar name=\"SP_EMU_HOST_POWER\" value=\"[{addr}]:{}\"/>\n\
-             \x20         <envvar name=\"SP_EMU_IDLE_MS\" value=\"1\"/>\n\
-             \x20         <envvar name=\"SP_EMU_WALL_TICK\" value=\"400000\"/>\n",
-            board,
-            sp.base_port,
-            sp.serial,
-            sp.power_port()
+             \x20       <method_environment>\n"
         ));
-        if sp.role == voxel_config::sp::SpRole::Sidecar {
+        for (k, v) in sp_env(dir, addr, rot, sp, &ignition) {
             s.push_str(&format!(
-                "            <envvar name=\"SP_EMU_IGNITION\" value=\"{ignition}\"/>\n"
+                "            <envvar name=\"{k}\" value=\"{v}\"/>\n"
             ));
-        }
-        if let Some(part) = &sp.part_number {
-            s.push_str(&format!(
-                "            <envvar name=\"SP_EMU_VPD_PART\" value=\"{part}\"/>\n"
-            ));
-        }
-        if rot {
-            s.push_str(&format!(
-                "            <envvar name=\"SP_EMU_ROT_FLASH\" value=\"{dir}/rot.image\"/>\n"
-            ));
-            if dir.join("bootleby.zip").exists() {
-                s.push_str(&format!(
-                    "            <envvar name=\"SP_EMU_ROT_BOOTLEBY\" value=\"{dir}/bootleby.zip\"/>\n"
-                ));
-            } else {
-                s.push_str(
-                    "            <envvar name=\"SP_EMU_ROT_NO_BOOTLEBY\" value=\"1\"/>\n",
-                );
-            }
         }
         s.push_str(
             "          </method_environment>\n\
