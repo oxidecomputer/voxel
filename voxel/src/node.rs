@@ -280,30 +280,72 @@ pub(crate) async fn on(
     let bootrom = dir.join("bin/OVMF_CODE.fd");
     let out = std::fs::File::create(node_file(node, "out"))?;
     let err = std::fs::File::create(node_file(node, "err"))?;
-    // Run propolis in its own process contract, outside the caller's.
-    let ctrun = Command::new(crate::util::AS_ROOT)
-        .args(["ctrun", "-l", "child"])
-        .args([bin.as_str(), "run", bootrom.as_str(), "[::]:0"])
+    let pidfile = node_file(node, "pid");
+    let linux = cfg!(target_os = "linux");
+    let mut cmd = Command::new(crate::util::AS_ROOT);
+    if linux {
+        // A scope takes propolis out of the caller's control group, so that
+        // systemd does not kill it along with the power loop's unit. The
+        // shell records its own pid, which the exec makes propolis's, with
+        // no newline: falcon reads the file and parses all of it. sudo
+        // clears the environment of all but the variables named.
+        cmd.args([
+            "--preserve-env=RUST_BACKTRACE,PROPOLIS_SOFTNPU_P4_PROGRAM",
+            "systemd-run",
+            "--scope",
+            "--quiet",
+            "sh",
+            "-c",
+            "printf %s $$ > \"$1\" && shift && exec \"$@\"",
+            "sh",
+            pidfile.as_str(),
+        ])
+        .args([bin.as_str(), "run", bootrom.as_str(), "[::]:0"]);
+    } else {
+        // Run propolis in its own process contract, outside the caller's.
+        cmd.args(["ctrun", "-l", "child"]).args([
+            bin.as_str(),
+            "run",
+            bootrom.as_str(),
+            "[::]:0",
+        ]);
+    }
+    let parent = cmd
         .env("RUST_BACKTRACE", "FULL")
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
         .spawn()
-        .with_context(|| format!("start {bin} for {node}"))?;
-    // Record the pid of propolis (ctrun's child), not ctrun.
-    let parent = ctrun.id().to_string();
+        .with_context(|| format!("start {bin} for {node}"))?
+        .id()
+        .to_string();
     let deadline = Instant::now() + PORT_WAIT;
     let pid = loop {
-        let out = Command::new("pgrep").args(["-P", &parent]).output()?;
-        match String::from_utf8_lossy(&out.stdout).split_whitespace().next() {
-            Some(pid) => break pid.to_string(),
+        let found = if linux {
+            // The file is empty until the shell has written to it.
+            std::fs::read_to_string(&pidfile)
+                .ok()
+                .map(|pid| pid.trim().to_string())
+                .filter(|pid| !pid.is_empty())
+        } else {
+            // The pid of propolis is that of ctrun's child, not of ctrun.
+            let out = Command::new("pgrep").args(["-P", &parent]).output()?;
+            String::from_utf8_lossy(&out.stdout)
+                .split_whitespace()
+                .next()
+                .map(str::to_string)
+        };
+        match found {
+            Some(pid) => break pid,
             None if Instant::now() < deadline => {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            None => bail!("{node}: {bin} did not start under ctrun"),
+            None => bail!("{node}: {bin} did not start"),
         }
     };
-    std::fs::write(node_file(node, "pid"), &pid)?;
+    if !linux {
+        std::fs::write(&pidfile, &pid)?;
+    }
     let port = wait_for_port(node).await?;
     std::fs::write(node_file(node, "port"), port.to_string())?;
     let p = Propolis::at(port)?;
