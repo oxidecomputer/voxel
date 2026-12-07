@@ -72,6 +72,10 @@ pub(crate) async fn create(
         if src.is_some() {
             bail!("--from-tuf and --src are mutually exclusive");
         }
+        // Refuse before the repo is unpacked.
+        if cfg!(target_os = "linux") {
+            bail!("--from-tuf: {NO_PHASE2_ON_LINUX}");
+        }
         let t = crate::tufrepo::TufRepoSource::load(repo)?;
         eprintln!(
             "[voxel] TUF source {}: system version {}, omicron {}",
@@ -674,6 +678,12 @@ async fn create_cp_tuf(
     Ok(())
 }
 
+// TODO: read the phase 2 image on Linux, with losetup in place of lofiadm,
+// so that --from-tuf and the staging of a sled's host OS from an M.2 slot
+// work there. The Linux ZFS must be able to import the pool read-only.
+const NO_PHASE2_ON_LINUX: &str = "a host phase 2 image is read through \
+    lofiadm, which a Linux host does not have";
+
 /// Mount the phase 2 pool read-only under `mnt` and copy its /opt/oxide plus
 /// the sled-agent SMF manifest into `dest`. Runs under pfexec.
 pub(crate) fn stage_gz_from_phase2(
@@ -682,6 +692,9 @@ pub(crate) fn stage_gz_from_phase2(
     dest: &Utf8Path,
 ) -> Result<()> {
     const POOL: &str = "voxeltuf";
+    if cfg!(target_os = "linux") {
+        bail!("{payload}: {NO_PHASE2_ON_LINUX}");
+    }
     std::fs::create_dir_all(dest).with_context(|| format!("mkdir {dest}"))?;
     std::fs::create_dir_all(mnt.join("ramdisk"))
         .with_context(|| format!("mkdir {mnt}/ramdisk"))?;

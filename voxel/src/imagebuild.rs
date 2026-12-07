@@ -482,6 +482,10 @@ pub(crate) fn hyperstop(dir: &Utf8Path, name: &str) {
             .status();
     }
     let _ = std::fs::remove_file(&pidfile);
+    // A KVM machine is gone once its process is.
+    if cfg!(target_os = "linux") {
+        return;
+    }
     // The clean halt above usually already tore the VM down, so bhyvectl's
     // "could not be opened" is the normal case, not an error worth printing.
     if let Ok(uuid) = std::fs::read_to_string(dir.join(format!("{name}.uuid")))

@@ -444,19 +444,31 @@ fn reap_orphan_propolis(name: &str, log: &Logger) -> usize {
             }
         }
     }
-    // pgrep exits non-zero with no matches.
-    let Some(pids) = probe_out("pgrep", &["-f", "propolis-server"]) else {
+    // pgrep exits non-zero with no matches. On Linux the sudo which started
+    // a propolis has its name among its arguments and runs in the workdir
+    // too, so match there on the name of the process alone.
+    let by = if cfg!(target_os = "linux") { "-x" } else { "-f" };
+    let Some(pids) = probe_out("pgrep", &[by, "propolis-server"]) else {
         return 0;
     };
-    // Orphans are identified by this deployment's VNIC paths in their open files.
+    // An orphan on illumos has this deployment's VNIC paths among its open
+    // files. On Linux it runs in this workdir, where falcon and voxel start
+    // every propolis.
     let needle = format!("/dev/net/{name}_");
+    let workdir = std::env::current_dir().ok();
     let mut reaped = 0;
     for pid in pids.lines().filter_map(|l| l.trim().parse::<i32>().ok()) {
         if tracked.contains(&pid) {
             continue;
         }
-        let holds_ours = probe_out("pfiles", &[&pid.to_string()])
-            .is_some_and(|pf| pf.contains(&needle));
+        let holds_ours = if cfg!(target_os = "linux") {
+            workdir.is_some()
+                && std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+                    == workdir
+        } else {
+            probe_out("pfiles", &[&pid.to_string()])
+                .is_some_and(|pf| pf.contains(&needle))
+        };
         if holds_ours {
             warn!(
                 log,
