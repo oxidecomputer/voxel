@@ -63,11 +63,20 @@ digest /work/voxel > /work/voxel.sha256.txt
 
 # A sled is an illumos guest on either host, so the sled's voxel-init comes
 # from the helios job, as does the router's static one.
-banner "bundle"
+banner "voxel-init"
 for b in voxel-init voxel-init-linux; do
 	[[ "$(digest "/input/build/out/$b")" == "$(cat "/input/build/out/$b.sha256.txt")" ]]
 	cp "/input/build/out/$b" /work/
 done
-chmod 755 /work/voxel /work/voxel-init /work/voxel-init-linux
-(cd /work && tar czf voxel.tar.gz voxel voxel-init voxel-init-linux)
+
+# The Linux sp-emu build this commit pins (pins.toml), verified against its
+# published digest. A Linux host runs the SP fleet itself.
+banner "sp-emu"
+rev=$(awk '/^\[sp-emu\]/{f=1;next} /^\[/{f=0} f && $1=="rev"{gsub(/"/,""); print $3}' pins.toml)
+url="https://buildomat.eng.oxide.computer/public/file/oxidecomputer/sp-emu/linux/$rev"
+curl -sSfL --retry 5 -o /work/sp-emu "$url/sp-emu"
+[[ "$(digest /work/sp-emu)" == "$(curl -sSfL --retry 5 "$url/sp-emu.sha256.txt")" ]]
+
+chmod 755 /work/voxel /work/voxel-init /work/voxel-init-linux /work/sp-emu
+(cd /work && tar czf voxel.tar.gz voxel voxel-init voxel-init-linux sp-emu)
 digest /work/voxel.tar.gz > /work/voxel.tar.gz.sha256.txt

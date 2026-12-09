@@ -352,7 +352,8 @@ const PINS: &str = include_str!("../../pins.toml");
 /// One pins.toml entry.
 struct Pin {
     repo: String,
-    series: String,
+    /// The series which has the build for this host, if one is published.
+    series: Option<String>,
     rev: String,
     artifact: String,
 }
@@ -371,9 +372,14 @@ fn pin(name: &str) -> anyhow::Result<Pin> {
             .map(str::to_string)
             .with_context(|| format!("pins.toml [{name}] missing {key}"))
     };
+    let series = entry
+        .get("series")
+        .and_then(|v| v.as_table())
+        .with_context(|| format!("pins.toml [{name}] missing series"))?;
+    let host = if cfg!(target_os = "linux") { "linux" } else { "illumos" };
     let p = Pin {
         repo: field("repo")?,
-        series: field("series")?,
+        series: series.get(host).and_then(|v| v.as_str()).map(str::to_string),
         rev: field("rev")?,
         artifact: field("artifact")?,
     };
@@ -416,13 +422,14 @@ fn resolve_bin(
     if let Some(p) = find_in_path(name) {
         return Ok(p);
     }
-    if cfg!(target_os = "linux") {
+    let pin = pin(name)?;
+    let Some(series) = pin.series.as_deref() else {
         bail!(
-            "no {name}: set [sp].{key} or put {name} on PATH (the pinned \
-             build is an illumos binary)"
+            "no {name}: set [sp].{key} or put {name} on PATH (no pinned \
+             build is published for this host)"
         );
-    }
-    fetch_buildomat_bin(&pin(name)?, key).with_context(|| {
+    };
+    fetch_buildomat_bin(&pin, series, key).with_context(|| {
         format!(
             "no {name}: [sp].{key} is unset, none on PATH, and the pinned \
              build could not be fetched"
@@ -458,10 +465,11 @@ fn find_in_path_list(
 /// fetch is never taken for a cached binary.
 fn fetch_buildomat_bin(
     p: &Pin,
+    series: &str,
     key: &str,
 ) -> anyhow::Result<camino::Utf8PathBuf> {
     use std::os::unix::fs::PermissionsExt;
-    let Pin { repo, series, rev, artifact } = p;
+    let Pin { repo, series: _, rev, artifact } = p;
     let home = std::env::var("HOME").context("HOME not set")?;
     let bin_name = artifact.strip_suffix(".gz").unwrap_or(artifact);
     let dir = camino::Utf8PathBuf::from(home)
