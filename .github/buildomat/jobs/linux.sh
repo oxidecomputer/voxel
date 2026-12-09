@@ -86,8 +86,37 @@ git clone https://github.com/oxidecomputer/management-gateway-service /work/mgs
     cargo build --locked --release --bin faux-mgs)
 cp /work/mgs/target/release/faux-mgs /work/faux-mgs
 
+# Download the Linux propolis-server for the propolis commit that Cargo.toml
+# pins, and check it against its published digest. Falcon cannot download a
+# propolis-server for a Linux host.
+banner "propolis"
+propolis_rev=$(sed -n 's/^propolis-client = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' Cargo.toml)
+[[ -n "$propolis_rev" ]]
+url="https://buildomat.eng.oxide.computer/public/file/oxidecomputer/propolis/falcon-linux/$propolis_rev"
+curl -sSfL --retry 5 -o /work/propolis-server "$url/propolis-server"
+[[ "$(digest /work/propolis-server)" == "$(curl -sSfL --retry 5 "$url/propolis-server.sha256.txt")" ]]
+
+# Build the sidecar-lite P4 program for Linux. The sidecar-lite repository
+# publishes only an illumos build. propolis-server loads this library and
+# calls it through a Rust trait, and Rust does not keep that interface stable
+# between compiler versions. The build therefore uses the compiler that
+# built the pinned propolis-server, not the one sidecar-lite names.
+banner "sidecar-lite"
+rev=$(sed -n 's/^const SIDECAR_LITE_REV: &str = "\([0-9a-f]\{40\}\)";$/\1/p' voxel/src/cpbuild.rs)
+[[ -n "$rev" ]]
+toolchain=$(curl -sSfL --retry 5 \
+    "https://raw.githubusercontent.com/oxidecomputer/propolis/$propolis_rev/rust-toolchain.toml" |
+    awk -F'"' '$1 ~ /^channel/ {print $2}')
+[[ -n "$toolchain" ]]
+rustup toolchain install "$toolchain" --profile minimal --no-self-update
+git clone https://github.com/oxidecomputer/sidecar-lite /work/sidecar-lite
+(cd /work/sidecar-lite && git checkout --detach "$rev" &&
+    RUSTUP_TOOLCHAIN="$toolchain" \
+        cargo build --locked --release -p sidecar-lite)
+cp /work/sidecar-lite/target/release/libsidecar_lite.so /work/
+
 chmod 755 /work/voxel /work/voxel-init /work/voxel-init-linux /work/sp-emu \
-    /work/faux-mgs
+    /work/faux-mgs /work/propolis-server
 (cd /work && tar czf voxel.tar.gz voxel voxel-init voxel-init-linux sp-emu \
-    faux-mgs)
+    faux-mgs propolis-server libsidecar_lite.so)
 digest /work/voxel.tar.gz > /work/voxel.tar.gz.sha256.txt
