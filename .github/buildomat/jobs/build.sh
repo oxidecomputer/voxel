@@ -103,15 +103,26 @@ curl -sSfL --retry 5 -o /out/sp-emu "$url/sp-emu"
 curl -sSfL --retry 5 -o /out/sp-emu.sha256.txt "$url/sp-emu.sha256.txt"
 [[ "$(digest -a sha256 /out/sp-emu)" == "$(awk '{print $1}' /out/sp-emu.sha256.txt)" ]]
 
+# The faux-mgs build this commit pins, verified against its published digest.
+# It is published gzipped.
+banner "faux-mgs"
+rev=$(awk '/^\[faux-mgs\]/{f=1;next} /^\[/{f=0} f && $1=="rev"{gsub(/"/,""); print $3}' pins.toml)
+url="https://buildomat.eng.oxide.computer/public/file/oxidecomputer/management-gateway-service/bins/$rev"
+curl -sSfL --retry 5 -o /out/faux-mgs.gz "$url/faux-mgs.gz"
+[[ "$(digest -a sha256 /out/faux-mgs.gz)" == "$(curl -sSfL --retry 5 "$url/faux-mgs.gz.sha256.txt" | awk '{print $1}')" ]]
+gunzip /out/faux-mgs.gz
+
 banner "digests"
 for b in voxel voxel-init voxel-init-linux; do
 	digest -a sha256 "/out/$b" > "/out/$b.sha256.txt"
 done
 
-# One archive with the four files a lab host needs. A fresh install is a
+# One archive with the five files a lab host needs. A fresh install is a
 # download, a digest check, and an extract. The individual files stay
 # published because voxel fetches a pinned sp-emu by name from this layout.
 banner "bundle"
-chmod 755 /out/voxel /out/voxel-init /out/voxel-init-linux /out/sp-emu
-(cd /out && tar czf voxel.tar.gz voxel voxel-init voxel-init-linux sp-emu)
+chmod 755 /out/voxel /out/voxel-init /out/voxel-init-linux /out/sp-emu \
+    /out/faux-mgs
+(cd /out && tar czf voxel.tar.gz voxel voxel-init voxel-init-linux sp-emu \
+    faux-mgs)
 digest -a sha256 /out/voxel.tar.gz > /out/voxel.tar.gz.sha256.txt

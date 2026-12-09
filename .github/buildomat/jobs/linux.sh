@@ -46,8 +46,8 @@ function digest {
 	sha256sum "$1" | awk '{print $1}'
 }
 
-# The helios job checks formatting. This one checks the code which is built
-# only on a Linux host.
+# Some voxel code is compiled only on Linux, and the helios job never builds
+# it. The helios job already checks formatting.
 banner "check"
 cargo clippy --locked --all-targets -- --deny warnings
 
@@ -61,8 +61,8 @@ mkdir -p /work
 cp target/release/voxel /work/voxel
 digest /work/voxel > /work/voxel.sha256.txt
 
-# A sled is an illumos guest on either host, so the sled's voxel-init comes
-# from the helios job, as does the router's static one.
+# Take both voxel-init binaries from the helios job. Sleds run illumos on a
+# Linux host too, and the router agent is the same static binary on both.
 banner "voxel-init"
 for b in voxel-init voxel-init-linux; do
 	[[ "$(digest "/input/build/out/$b")" == "$(cat "/input/build/out/$b.sha256.txt")" ]]
@@ -77,6 +77,17 @@ url="https://buildomat.eng.oxide.computer/public/file/oxidecomputer/sp-emu/linux
 curl -sSfL --retry 5 -o /work/sp-emu "$url/sp-emu"
 [[ "$(digest /work/sp-emu)" == "$(curl -sSfL --retry 5 "$url/sp-emu.sha256.txt")" ]]
 
-chmod 755 /work/voxel /work/voxel-init /work/voxel-init-linux /work/sp-emu
-(cd /work && tar czf voxel.tar.gz voxel voxel-init voxel-init-linux sp-emu)
+# Build faux-mgs at the commit that pins.toml names. The
+# management-gateway-service repository publishes only an illumos build.
+banner "faux-mgs"
+rev=$(awk '/^\[faux-mgs\]/{f=1;next} /^\[/{f=0} f && $1=="rev"{gsub(/"/,""); print $3}' pins.toml)
+git clone https://github.com/oxidecomputer/management-gateway-service /work/mgs
+(cd /work/mgs && git checkout --detach "$rev" &&
+    cargo build --locked --release --bin faux-mgs)
+cp /work/mgs/target/release/faux-mgs /work/faux-mgs
+
+chmod 755 /work/voxel /work/voxel-init /work/voxel-init-linux /work/sp-emu \
+    /work/faux-mgs
+(cd /work && tar czf voxel.tar.gz voxel voxel-init voxel-init-linux sp-emu \
+    faux-mgs)
 digest /work/voxel.tar.gz > /work/voxel.tar.gz.sha256.txt
