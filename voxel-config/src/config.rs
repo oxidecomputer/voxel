@@ -286,10 +286,11 @@ pub struct Falcon {
 #[serde(default, deny_unknown_fields)]
 pub struct SpCfg {
     /// sp-emu binary override for the fleet on the falcon host. Unset, launch
-    /// takes sp-emu from PATH, else fetches voxel's pinned buildomat build
-    /// into ~/.cache/voxel.
+    /// takes the sp-emu next to the voxel binary, else sp-emu from PATH, else
+    /// fetches voxel's pinned buildomat build into ~/.cache/voxel.
     pub emu_bin: Option<String>,
-    /// faux-mgs binary override; PATH, then the pinned build, like sp-emu.
+    /// faux-mgs binary override. Unset, voxel looks in the same places as
+    /// for sp-emu.
     /// The operator `sp` commands need it, launch itself does not.
     pub faux_mgs: Option<String>,
 }

@@ -736,8 +736,8 @@ fn field(out: &str, label: &str) -> String {
 
 fn ready(cfg: &VoxelConfig) {
     println!(
-        "sp-emu binaries ([sp] overrides, else PATH, else pinned buildomat \
-         builds):"
+        "sp-emu binaries ([sp] overrides, else next to the voxel binary, \
+         else PATH, else pinned buildomat builds):"
     );
     let emu = crate::sp_host::ensure_emu_bin(cfg);
     let faux = crate::sp_host::ensure_faux_mgs(cfg);
@@ -754,7 +754,8 @@ fn ready(cfg: &VoxelConfig) {
         if emu.is_ok() {
             "yes (firmware comes from the image, or --sp-firmware)"
         } else {
-            "no - see above; set [sp].emu_bin or put sp-emu on PATH"
+            "no - see above; set [sp].emu_bin, or put sp-emu next to the \
+             voxel binary or on PATH"
         }
     );
 }

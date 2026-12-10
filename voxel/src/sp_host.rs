@@ -389,24 +389,31 @@ fn pin(name: &str) -> anyhow::Result<Pin> {
     Ok(p)
 }
 
-/// The sp-emu to run the fleet with: [sp].emu_bin, else sp-emu on PATH,
-/// else the pinned buildomat build, fetched once into ~/.cache/voxel.
+/// The sp-emu to run the fleet with: [sp].emu_bin, else the sp-emu next to
+/// the voxel binary, else sp-emu on PATH, else the pinned buildomat build,
+/// fetched once into ~/.cache/voxel.
 pub(crate) fn ensure_emu_bin(
     cfg: &voxel_config::VoxelConfig,
 ) -> anyhow::Result<camino::Utf8PathBuf> {
     resolve_bin(cfg.sp.emu_bin.as_deref(), "emu_bin", "sp-emu")
 }
 
-/// The faux-mgs for the operator sp commands: [sp].faux_mgs, else faux-mgs
-/// on PATH, else the pinned buildomat build (published gzipped).
+/// The faux-mgs for the operator sp commands: [sp].faux_mgs, else the
+/// faux-mgs next to the voxel binary, else faux-mgs on PATH, else the pinned
+/// buildomat build (published gzipped).
 pub(crate) fn ensure_faux_mgs(
     cfg: &voxel_config::VoxelConfig,
 ) -> anyhow::Result<camino::Utf8PathBuf> {
     resolve_bin(cfg.sp.faux_mgs.as_deref(), "faux_mgs", "faux-mgs")
 }
 
-/// One fleet binary by precedence: the `[sp].<key>` override, `name` on
-/// PATH, then the pinned buildomat build (`name` is also its pins.toml key).
+/// One fleet binary by precedence: the `[sp].<key>` override, `name` next to
+/// the voxel binary, `name` on PATH, then the pinned buildomat build (`name`
+/// is also its pins.toml key).
+///
+/// A release bundle has the fleet binaries that its voxel was built with, in
+/// the same directory as voxel. That copy is preferred to one on PATH, which
+/// may be any version.
 fn resolve_bin(
     override_path: Option<&str>,
     key: &str,
@@ -419,22 +426,28 @@ fn resolve_bin(
         }
         return Ok(p);
     }
-    if let Some(p) = find_in_path(name) {
+    if let Some(p) = find_beside_voxel(name).or_else(|| find_in_path(name)) {
         return Ok(p);
     }
     let pin = pin(name)?;
     let Some(series) = pin.series.as_deref() else {
         bail!(
-            "no {name}: set [sp].{key} or put {name} on PATH (no pinned \
-             build is published for this host)"
+            "no {name}: set [sp].{key}, or put {name} next to the voxel \
+             binary or on PATH (no pinned build is published for this host)"
         );
     };
     fetch_buildomat_bin(&pin, series, key).with_context(|| {
         format!(
-            "no {name}: [sp].{key} is unset, none on PATH, and the pinned \
-             build could not be fetched"
+            "no {name}: [sp].{key} is unset, none is next to the voxel \
+             binary or on PATH, and the pinned build could not be fetched"
         )
     })
+}
+
+/// `name` as an executable file in the directory of the voxel binary.
+fn find_beside_voxel(name: &str) -> Option<camino::Utf8PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    executable_in(exe.parent()?, name)
 }
 
 /// `name` as an executable file on PATH, the way a shell would find it.
@@ -446,16 +459,25 @@ fn find_in_path_list(
     path: &std::ffi::OsStr,
     name: &str,
 ) -> Option<camino::Utf8PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     std::env::split_paths(path)
         .filter(|d| !d.as_os_str().is_empty())
-        .map(|d| d.join(name))
-        .find(|p| {
-            p.metadata().is_ok_and(|m| {
-                m.is_file() && m.permissions().mode() & 0o111 != 0
-            })
-        })
-        .and_then(|p| camino::Utf8PathBuf::from_path_buf(p).ok())
+        .find_map(|d| executable_in(&d, name))
+}
+
+/// `dir/name`, if it is a file with an execute bit and a UTF-8 path.
+fn executable_in(
+    dir: &std::path::Path,
+    name: &str,
+) -> Option<camino::Utf8PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    let executable = path
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    if !executable {
+        return None;
+    }
+    camino::Utf8PathBuf::from_path_buf(path).ok()
 }
 
 /// Fetch one published buildomat binary into a rev-keyed cache under
@@ -841,7 +863,8 @@ pub(crate) fn up(
     if !bin.exists() {
         bail!(
             "--emu needs an sp-emu binary staged at {bin}: launch stages \
-             [sp].emu_bin, sp-emu on PATH, or the pinned buildomat build"
+             [sp].emu_bin, the sp-emu next to the voxel binary or on PATH, \
+             or the pinned buildomat build"
         );
     }
     if cfg!(target_os = "linux") {
