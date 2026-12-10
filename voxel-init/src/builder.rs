@@ -6,13 +6,18 @@
 //! `voxel builder up` from the staged agent at every boot. Network, root ssh,
 //! an optional checkout switch, and the record `voxel builder status` reads.
 
-use crate::sys::{bring_up_network, capture, note, run, run_quiet, setup_ssh};
+use crate::sys::{
+    bring_up_network, capture, note, run, run_quiet, setup_ssh, warn,
+};
 use anyhow::{Result, bail};
 use std::fs;
 
 const CARGO_BAY: &str = "/opt/cargo-bay";
 const SRC: &str = "/work/omicron";
 const RECORD: &str = "/opt/oxide/voxel/builder.toml";
+/// The service of omicron's zone brand. At every boot it generates the zone
+/// baseline with `pkg`, and it holds the pkg image lock while it does.
+const BASELINE_SVC: &str = "svc:/system/omicron/baseline:default";
 
 pub fn bring_up() -> Result<()> {
     // Delete the address object baked into the image. The external mode at
@@ -20,6 +25,7 @@ pub fn bring_up() -> Result<()> {
     run_quiet("ipadm", &["delete-addr", "vioif0/v4"]);
     bring_up_network()?;
     setup_ssh();
+    wait_for_baseline();
     // The cargo-bay pull adds files and never removes them. The request is
     // deleted after use to keep it from reapplying at every boot.
     let rev_file = format!("{CARGO_BAY}/omicron-rev");
@@ -34,6 +40,21 @@ pub fn bring_up() -> Result<()> {
         .unwrap_or_default();
     note(format!("builder ready at {ip}"));
     Ok(())
+}
+
+/// Wait until the baseline service has finished starting. An omicron build
+/// begins by installing packages, and `pkg install` fails while another pkg
+/// client holds the image lock.
+fn wait_for_baseline() {
+    note(format!("waiting for {BASELINE_SVC}"));
+    // `svcadm enable -s` returns when the service is online, or when it
+    // cannot come online without an administrator.
+    if !run_quiet("svcadm", &["enable", "-s", BASELINE_SVC]) {
+        warn(format!(
+            "{BASELINE_SVC} did not come online; `svcs -xv` in the builder \
+             says why"
+        ));
+    }
 }
 
 /// Switch the checkout to `rev`. Refused on a dirty tree unless the host
