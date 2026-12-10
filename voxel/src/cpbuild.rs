@@ -401,7 +401,7 @@ pub(crate) struct CpBake<'a> {
     pub dataset: &'a str,
     pub external: Option<&'a voxel_config::External>,
     /// A checkout, or a stub shaped like one: the sled schema sources and
-    /// tools/permslip_staging.
+    /// the firmware pin files.
     pub checkout: &'a Utf8Path,
     pub stamp: &'a CpStamp,
     pub propolis_binary: Option<&'a str>,
@@ -424,19 +424,17 @@ pub(crate) async fn bake_cp(b: CpBake<'_>) -> Result<()> {
     stage_sled_overlay(b.cargo_bay)?;
     // The firmware omicron pins, for `launch --emu`. Without it the image
     // still launches; an emulated fleet then needs --sp-firmware.
-    let firmware = match crate::permslip::fetch_firmware(
-        b.checkout,
-        &b.root.join(".permslip-fw"),
-    ) {
-        Ok(dir) => Some(dir),
-        Err(e) => {
-            eprintln!(
-                "[voxel] WARN: no emulated-fleet firmware for this image \
+    let firmware =
+        match crate::firmware::fetch(b.checkout, &b.root.join(".pinned-fw")) {
+            Ok(dir) => Some(dir),
+            Err(e) => {
+                eprintln!(
+                    "[voxel] WARN: no emulated-fleet firmware for this image \
                      ({e:#}); `launch --emu` will need --sp-firmware"
-            );
-            None
-        }
-    };
+                );
+                None
+            }
+        };
 
     let network =
         builder_network(b.external, voxel_config::External::image_build_net)?;

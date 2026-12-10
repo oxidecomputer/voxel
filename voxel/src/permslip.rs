@@ -2,19 +2,16 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Firmware for an emulated fleet, from permslip, Oxide's firmware signing
-//! service. omicron pins the signed hubris releases a build ships in
-//! `tools/permslip_staging`, as blake3 hashes of permslip manifests, and
-//! releng assembles TUF repos from that list. A source-built image gets the
-//! same SP, RoT and bootloader images here. `launch --emu` then runs the
-//! firmware paired with the omicron commit.
+//! RoT and bootloader firmware for an emulated fleet, from permslip, Oxide's
+//! firmware signing service. omicron pins the signed releases a build ships
+//! in `tools/permslip_staging`, as blake3 hashes of permslip manifests.
+//!
+//! The SP images are not in permslip. See [`crate::sp_release`].
 
 use crate::sp_host::{FETCH, fetch_text};
-use crate::tufrepo::{
-    BOOTLOADER_VARIANT, GIMLET_BOARD, ROT_VARIANT, SIDECAR_BOARD,
-};
+use crate::tufrepo::{BOOTLOADER_VARIANT, ROT_VARIANT};
 use anyhow::{Context, Result, bail};
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -58,39 +55,31 @@ impl Source {
     }
 }
 
-/// The images an emulated fleet boots, as (manifest kind, artifact name,
-/// file name). The file names are the layout `--from-tuf` extracts and
-/// `launch --emu` reads.
-fn wanted() -> [(&'static str, String, String); 4] {
+/// The file names [`fetch`] gives the RoT image and the bootloader.
+const ROT_FILE: &str = "rot-a.zip";
+const BOOTLOADER_FILE: &str = "bootleby.zip";
+
+/// The files [`fetch`] writes.
+pub(crate) fn files() -> [String; 2] {
+    [ROT_FILE.into(), BOOTLOADER_FILE.into()]
+}
+
+/// The images to take from the manifests, as (manifest kind, artifact name,
+/// file name).
+fn wanted() -> [(&'static str, String, &'static str); 2] {
     [
-        ("gimlet_sp", GIMLET_BOARD.into(), format!("sp-{GIMLET_BOARD}.zip")),
-        ("switch_sp", SIDECAR_BOARD.into(), format!("sp-{SIDECAR_BOARD}.zip")),
-        ("gimlet_rot", ROT_VARIANT.into(), "rot-a.zip".into()),
+        ("gimlet_rot", ROT_VARIANT.into(), ROT_FILE),
         (
             "gimlet_rot_bootloader",
             format!("gimlet_rot_bootloader-{BOOTLOADER_VARIANT}"),
-            "bootleby.zip".into(),
+            BOOTLOADER_FILE,
         ),
     ]
 }
 
-/// Fetch the fleet's firmware for the checkout at `root` into `cache/<key>`,
-/// keyed by the pin file's content. A complete directory is reused.
-pub(crate) fn fetch_firmware(
-    root: &Utf8Path,
-    cache: &Utf8Path,
-) -> Result<Utf8PathBuf> {
-    let pin_file = root.join(PIN_FILE);
-    let pins = std::fs::read_to_string(&pin_file)
-        .with_context(|| format!("read {pin_file}"))?;
-    let key: String = blake3::hash(pins.as_bytes()).to_hex()[..12].to_string();
-    let dir = cache.join(key);
-    let wanted = wanted();
-    if wanted.iter().all(|(_, _, file)| dir.join(file).exists()) {
-        return Ok(dir);
-    }
-    std::fs::create_dir_all(&dir).with_context(|| format!("mkdir {dir}"))?;
-
+/// Fetch the RoT image and the bootloader that `pins` names into `dir`.
+/// `pins` is the content of [`PIN_FILE`].
+pub(crate) fn fetch(pins: &str, dir: &Utf8Path) -> Result<()> {
     let mut manifests = Vec::new();
     for line in pins.lines() {
         let mut fields = line.split_whitespace();
@@ -105,13 +94,13 @@ pub(crate) fn fetch_firmware(
         .with_context(|| format!("parse manifest {name}"))?;
         manifests.push(manifest);
     }
-    for (kind, name, file) in &wanted {
+    for (kind, name, file) in wanted() {
         let source = manifests
             .iter()
-            .flat_map(|m| m.artifact.get(*kind).into_iter().flatten())
-            .find(|a| a.name == *name)
+            .flat_map(|m| m.artifact.get(kind).into_iter().flatten())
+            .find(|a| a.name == name)
             .map(|a| &a.source)
-            .with_context(|| format!("{pin_file} names no {kind} {name}"))?;
+            .with_context(|| format!("{PIN_FILE} names no {kind} {name}"))?;
         eprintln!("[voxel] fetching {name} -> {file}");
         let data = fetch_artifact(source.image_hash())?;
         let part = dir.join(format!("{file}.part"));
@@ -120,7 +109,7 @@ pub(crate) fn fetch_firmware(
         std::fs::rename(&part, dir.join(file))
             .with_context(|| format!("move {part} into place"))?;
     }
-    Ok(dir)
+    Ok(())
 }
 
 /// GET one content-addressed artifact and verify it. permslip returns the
@@ -156,10 +145,10 @@ hash = "aa"
 kind = "file"
 hash = "bb"
 
-[[artifact.gimlet_sp]]
-name = "gimlet-c"
-version = "1.84.0"
-[artifact.gimlet_sp.source]
+[[artifact.gimlet_rot_bootloader]]
+name = "gimlet_rot_bootloader-bart"
+version = "1.4.1"
+[artifact.gimlet_rot_bootloader.source]
 kind = "file"
 hash = "cc"
 "#;
@@ -167,6 +156,7 @@ hash = "cc"
         let rot = &m.artifact["gimlet_rot"][0];
         assert_eq!(rot.name, ROT_VARIANT);
         assert_eq!(rot.source.image_hash(), "aa");
-        assert_eq!(m.artifact["gimlet_sp"][0].source.image_hash(), "cc");
+        let bootloader = &m.artifact["gimlet_rot_bootloader"][0];
+        assert_eq!(bootloader.source.image_hash(), "cc");
     }
 }

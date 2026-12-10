@@ -444,6 +444,7 @@ impl Builder {
             ("sled-agent/src", "config.rs"),
             ("sled-hardware/src", "lib.rs"),
             ("tools", "permslip_staging"),
+            ("tools/brussels", "hubris-sp.sigstore.json"),
         ] {
             pull(&ip, &[&format!("{rel}/{file}")], &stub.join(rel), &[])?;
         }

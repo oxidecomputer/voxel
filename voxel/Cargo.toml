@@ -46,6 +46,8 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 sha2 = "0.10"
 # permslip addresses firmware by blake3 hash; every fetched image is verified.
 blake3 = "1"
+# The statement in omicron's SP release attestation is base64 JSON.
+base64 = "0.22"
 indicatif = "0.18"
 libc = "0.2"
 
