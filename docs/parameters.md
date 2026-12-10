@@ -29,6 +29,7 @@ Falcon settings resolve as: flag, then `voxel.toml`, then env, then built-in.
 | `instances` | bool | `false` | Sleds get a VMM reservoir and U.2 disks sized for customer disks. Requires nested KVM on the host; launch refuses otherwise. Raise `sled_memory_gb` with it. |
 | `u2_disk_gb` | int | `20`, or `300` with `instances` | Per-U.2 disk size, sparse. Nexus reserves 250 GiB of each pool. On sp-sim racks the pools are files on the sled disk, bounded in total by `sled_disk_gb`. |
 | `vmm_reservoir_percentage` | int | `0`, or `40` with `instances` | Percent of sled RAM in the sled-agent VMM reservoir. |
+| `instance_dirty_tracking` | bool | `false` on a Linux host, `true` elsewhere | Whether bhyve tracks dirty pages for the instances on the sleds. With it off, an instance cannot be migrated to another sled. With it on, an instance on a Linux host is several times slower until the fix for illumos issue 18903 is in Helios. No effect without `instances`. |
 | `ce_external_ip` | string | unset | Static host-LAN address for `ce`. Unset means `ce` DHCPs and voxel reads the lease over serial. In isolated mode keep it outside the static node range (see `[external]`). |
 
 ## [image]

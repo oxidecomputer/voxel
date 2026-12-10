@@ -368,6 +368,13 @@ pub struct Topology {
     /// instances).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vmm_reservoir_percentage: Option<u8>,
+    /// Whether bhyve tracks dirty pages for the instances on the sleds.
+    /// Unset means off on a Linux host and on elsewhere. With tracking off,
+    /// an instance cannot be migrated to another sled. With tracking on, an
+    /// instance on a Linux host is several times slower until the fix for
+    /// illumos issue 18903 is in Helios. Has no effect without `instances`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_dirty_tracking: Option<bool>,
     /// Static host-LAN address added as a secondary on ce's uplink, giving the
     /// host route a stable nexthop. Unset -> read ce's DHCP lease over serial.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -388,6 +395,7 @@ impl Default for Topology {
             instances: false,
             u2_disk_gb: None,
             vmm_reservoir_percentage: None,
+            instance_dirty_tracking: None,
             ce_external_ip: None,
         }
     }
@@ -405,6 +413,17 @@ impl Topology {
         } else {
             0
         })
+    }
+
+    /// Whether launch asks the sleds to turn off bhyve dirty page tracking
+    /// for their instances. `host_is_linux` says whether the sleds are KVM
+    /// guests, which is where tracking is expensive.
+    pub fn turns_off_instance_dirty_tracking(
+        &self,
+        host_is_linux: bool,
+    ) -> bool {
+        self.instances
+            && !self.instance_dirty_tracking.unwrap_or(!host_is_linux)
     }
 }
 
@@ -1242,6 +1261,36 @@ pub fn set(doc_text: &str, key: &str, value: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dirty_tracking_is_off_only_for_instances_on_a_linux_host() {
+        let topology = |instances, instance_dirty_tracking| Topology {
+            instances,
+            instance_dirty_tracking,
+            ..Topology::default()
+        };
+        let (linux, illumos) = (true, false);
+
+        // Unset: off on a Linux host, on elsewhere.
+        assert!(topology(true, None).turns_off_instance_dirty_tracking(linux));
+        assert!(
+            !topology(true, None).turns_off_instance_dirty_tracking(illumos)
+        );
+        // The key overrides the host default in both directions.
+        assert!(
+            !topology(true, Some(true))
+                .turns_off_instance_dirty_tracking(linux)
+        );
+        assert!(
+            topology(true, Some(false))
+                .turns_off_instance_dirty_tracking(illumos)
+        );
+        // A rack without instances is never touched.
+        assert!(
+            !topology(false, Some(false))
+                .turns_off_instance_dirty_tracking(linux)
+        );
+    }
     use indoc::{formatdoc, indoc};
 
     #[test]

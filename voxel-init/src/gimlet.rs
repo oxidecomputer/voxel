@@ -65,6 +65,7 @@ pub fn bring_up() -> Result<()> {
     inject_runtime_configs()?;
     unplumb_softnpu_source();
     maybe_start_switch_enforcer()?;
+    crate::dirty_tracking::maybe_start()?;
 
     if tuf {
         activate_native();

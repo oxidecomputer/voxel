@@ -406,6 +406,15 @@ pub(crate) fn stage_config(
     // its own rack's sleds, so the budget is the per-rack count.
     let num_fabric_routers = cfg.fabric_router_count();
     let (data_links, disks) = resolve_sled_schema(cfg, &cp_image)?;
+    let no_dirty_tracking = cfg
+        .topology
+        .turns_off_instance_dirty_tracking(cfg!(target_os = "linux"));
+    if no_dirty_tracking {
+        eprintln!(
+            "[voxel] instances: bhyve dirty page tracking will be off, and \
+             instances cannot be migrated (topology.instance_dirty_tracking)"
+        );
+    }
     for s in &sleds {
         let dir = cargo_bay(&s.name);
         fs::create_dir_all(&dir)?;
@@ -426,6 +435,15 @@ pub(crate) fn stage_config(
             dir.join("vdev-size-gb"),
             cfg.topology.u2_disk_gb().to_string(),
         )?;
+        // voxel-init turns tracking off on a sled that has this file. The
+        // cargo-bay outlives a launch, so a file from an earlier launch is
+        // removed when this one does not want it.
+        let marker = dir.join("no-instance-dirty-tracking");
+        if no_dirty_tracking {
+            fs::write(&marker, "")?;
+        } else if marker.exists() {
+            fs::remove_file(&marker)?;
+        }
     }
 
     // One config-rss per rack. Under --init-rss rack 0's goes into its RSS
