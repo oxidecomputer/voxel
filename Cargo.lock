@@ -2513,7 +2513,7 @@ source = "git+https://github.com/oxidecomputer/dlpi-sys#7bd1bc8027d31a257da7a864
 [[package]]
 name = "libfalcon"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/falcon?rev=dbd98336cb87b373863c74da9a2481415c081c67#dbd98336cb87b373863c74da9a2481415c081c67"
+source = "git+https://github.com/oxidecomputer/falcon?rev=766adeac596d320308d20c4a09e6fee3611354ab#766adeac596d320308d20c4a09e6fee3611354ab"
 dependencies = [
  "anstyle",
  "anyhow",
