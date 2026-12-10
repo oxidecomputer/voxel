@@ -182,6 +182,24 @@ fn lan_mtu_preflight() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The variable that names the P4 program propolis loads for a SoftNPU switch
+/// on a Linux host. Before any command runs, `resolve_falcon_env` sets it
+/// from the `softnpu_program` config key or from the release bundle.
+pub(crate) const SOFTNPU_PROGRAM_ENV: &str = "PROPOLIS_SOFTNPU_P4_PROGRAM";
+
+/// Check that a Linux host has a P4 program for the scrimlets' switches.
+/// Without one, propolis refuses to create a scrimlet's switch device.
+fn ensure_softnpu_program() -> anyhow::Result<()> {
+    const HOW: &str = "set [falcon].softnpu_program or \
+                       $PROPOLIS_SOFTNPU_P4_PROGRAM to a libsidecar_lite.so \
+                       built for Linux, or put one next to the voxel binary";
+    match std::env::var(SOFTNPU_PROGRAM_ENV) {
+        Ok(p) if Utf8Path::new(&p).is_file() => Ok(()),
+        Ok(p) => bail!("the SoftNPU P4 program {p} is not a file; {HOW}"),
+        Err(_) => bail!("no SoftNPU P4 program; {HOW}"),
+    }
+}
+
 /// The topology's sleds as (name, node), optionally only one rack's.
 fn sled_nodes(topo: &Topo, rack: Option<usize>) -> Vec<(String, NodeRef)> {
     topo.sleds
@@ -258,6 +276,9 @@ pub(crate) async fn cmd_launch(
     let cp = cfg.image.cp_image();
     image::ensure_image(&cp)?;
     image::ensure_image(&cfg.image.frr_image())?;
+    if cfg!(target_os = "linux") {
+        ensure_softnpu_program()?;
+    }
     // A --from-tuf image bakes no sp-sim.
     if !opts.emu && is_tuf_image(&cp) {
         if !opts.init_rss {

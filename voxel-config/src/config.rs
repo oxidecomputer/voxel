@@ -255,6 +255,14 @@ pub struct Falcon {
     ///
     /// Applies to rack nodes and the image-build VM alike.
     pub propolis_binary: Option<String>,
+    /// The P4 program that propolis loads for a scrimlet's SoftNPU switch on
+    /// a Linux host: a `libsidecar_lite.so` built for Linux. `None` ->
+    /// `$PROPOLIS_SOFTNPU_P4_PROGRAM`, else the `libsidecar_lite.so` next to
+    /// the voxel binary, which is where the release bundle puts it.
+    ///
+    /// An illumos host does not read this. There the scrimlet sends the
+    /// program to propolis from inside the guest.
+    pub softnpu_program: Option<String>,
     /// An SSH public key (as a file path) staged into every node's cargo-bay as
     /// `root_authorized_keys`, which voxel-init syncs into the root's
     /// `authorized_keys` file.

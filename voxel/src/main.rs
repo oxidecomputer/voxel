@@ -712,6 +712,15 @@ fn find_omicron_checkout(build_root: &str, commit: &str) -> String {
     if candidates.len() == 1 { candidates.pop().unwrap() } else { exact }
 }
 
+/// The `libsidecar_lite.so` next to the voxel binary, if there is one. The
+/// Linux release bundle puts the two files in the same directory.
+fn bundled_softnpu_program() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let program =
+        Utf8PathBuf::try_from(exe.parent()?.join("libsidecar_lite.so")).ok()?;
+    program.is_file().then(|| program.into_string())
+}
+
 fn resolve_falcon_env(cli: &Cli, cfg: Option<&VoxelConfig>) {
     let dataset = cli
         .dataset
@@ -723,6 +732,18 @@ fn resolve_falcon_env(cli: &Cli, cfg: Option<&VoxelConfig>) {
         // still single-threaded. No concurrent getenv can race the write.
         unsafe {
             std::env::set_var("FALCON_DATASET", d);
+        }
+    }
+    if cfg!(target_os = "linux") {
+        let program = cfg
+            .and_then(|c| c.falcon.softnpu_program.clone())
+            .or_else(|| std::env::var(rack::SOFTNPU_PROGRAM_ENV).ok())
+            .or_else(bundled_softnpu_program);
+        if let Some(p) = program {
+            // SAFETY: same single-threaded argument as FALCON_DATASET above.
+            unsafe {
+                std::env::set_var(rack::SOFTNPU_PROGRAM_ENV, p);
+            }
         }
     }
     // Resolve the build root first (cli > config > env); the omicron source
