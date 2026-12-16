@@ -21,7 +21,7 @@ expectorate = "1.2.0"
 # Our crates use only #[tokio::main] + tokio::time; libfalcon pulls its own
 # tokio features (they're additive), so we don't need "full".
 tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros", "time"] }
-libfalcon = { git = "https://github.com/oxidecomputer/falcon", rev = "766adeac596d320308d20c4a09e6fee3611354ab" }
+libfalcon = { git = "https://github.com/oxidecomputer/falcon", rev = "3427c0837a9557fbffa63c890b43574b4f11fa68" }
 # Must be the rev libfalcon pins, so instance-spec component types unify.
 propolis-client = { git = "https://github.com/oxidecomputer/propolis", rev = "e4b94a31251bb42a36b46ee2fd6210bcfead607b" }
 futures = "0.3"
