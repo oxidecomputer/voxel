@@ -253,7 +253,7 @@ impl SpFleet {
                 // TODO: Use the Serial number from the sled-topo
                 // This matches what is configured in the SMBIOS and PlatformIds
                 // in sprockets certs.
-                serial: format!("2FAKE{i:03}"),
+                serial: crate::config::sled_serial(i),
                 part_number: Some(GIMLET_PART_NUMBER.to_string()),
                 root_cert_seed: ROOT_SEED.to_string(),
                 device_id_seed: device_seed(i + 1),
@@ -408,6 +408,19 @@ mod tests {
         assert!(s.contains("bind_addr = \"[::]:33320\""));
         // No third gimlet's ports.
         assert!(!s.contains("33330"));
+    }
+
+    #[test]
+    fn sp_serial_is_the_sled_serial_past_nine_sleds() {
+        let topology =
+            crate::config::Topology { sleds: 12, ..Default::default() };
+        let sleds = topology.sleds();
+        let indices: Vec<usize> = sleds.iter().map(|s| s.index).collect();
+        let fleet = SpFleet::for_gimlets(&indices, SpBackend::Sim);
+        for (sled, sp) in sleds.iter().zip(fleet.gimlets()) {
+            assert_eq!(sled.serial_number, sp.serial);
+            assert_eq!(sled.serial_number.len(), 8);
+        }
     }
 
     #[test]

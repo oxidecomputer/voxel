@@ -46,9 +46,14 @@ const TRANSIT_ASN_BASE: u32 = 65100;
 /// assignment; voxel-init verifies staged names against the node's real links.
 const FRR_IFACE_BASE: usize = 8;
 
-// Serial numbers are 8 ascii chars starting with '2'; the 7 char prefix
-// leaves one numeral for the sled index.
-pub const SLED_SERIAL_PREFIX: &str = "2FAKE00";
+/// Serial number of the sled with this index.
+///
+/// Serial numbers are 8 ascii chars starting with '2'. The sled's SMBIOS
+/// table, its SP, and its RSS and trust quorum membership all name the sled
+/// by this serial.
+pub fn sled_serial(index: usize) -> String {
+    format!("2FAKE{index:03}")
+}
 
 /// Part number shared by all fake sleds.
 pub const SLED_PART_NUMBER: &str = "913-0000019";
@@ -498,7 +503,7 @@ impl Topology {
             for local in 0..self.sleds {
                 let index = rack * self.sleds + local;
                 let name = format!("g{index}");
-                let serial_number = format!("{SLED_SERIAL_PREFIX}{}", index);
+                let serial_number = sled_serial(index);
                 let part_number = SLED_PART_NUMBER.to_string();
                 out.push(SledDesc {
                     rack,
