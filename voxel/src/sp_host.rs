@@ -86,6 +86,12 @@ pub(crate) fn run(args: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The files sp-emu keeps an emulated RoT's flash in, under the SP's state
+/// directory: the flash contents, the map of erased pages, and the values
+/// that sp-emu saves beside them.
+const ROT_FLASH_FILES: [&str; 3] =
+    ["sp-rot-flash.bin", "sp-rot-flash.bin.erased", "sp-rot-flash.bin.nv"];
+
 /// One SP's sp-emu environment.
 ///
 /// sp-emu serves the switch0 view on `SP_EMU_BRIDGE` and the switch1 view on
@@ -958,6 +964,13 @@ pub(crate) fn up(
             })?;
         if !st.success() {
             bail!("sp-emu flash failed for port {} ({st})", sp.base_port);
+        }
+        // Remove RoT flash left by an earlier rack; the state dir outlives a
+        // destroy. sp-emu loads an existing RoT flash file in place of the
+        // staged RoT image. With the file gone, sp-emu writes the staged
+        // image to a new one.
+        for file in ROT_FLASH_FILES {
+            let _ = std::fs::remove_file(state.join(file));
         }
         // Remove host flash left by an earlier rack; the state dir outlives a
         // destroy. Chip 0 (slot A) is seeded with the release's phase 1 and
