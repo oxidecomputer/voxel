@@ -283,10 +283,10 @@ pub struct Falcon {
     pub ssh_pubkey: Option<String>,
 }
 
-/// The binaries voxel stages to run an `--emu` rack's SP fleet. Firmware does
-/// NOT live here: an image built with --from-tuf carries the release's own SP,
-/// RoT and bootloader images and launch uses those, with `--sp-firmware`
-/// overriding them for one launch.
+/// The binaries voxel stages to run an `--emu` rack's SP fleet, and whether
+/// MGS polls the fleet's sensors. Firmware does NOT live here: an image built
+/// with --from-tuf carries the release's own SP, RoT and bootloader images and
+/// launch uses those, with `--sp-firmware` overriding them for one launch.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SpCfg {
@@ -298,6 +298,9 @@ pub struct SpCfg {
     /// for sp-emu.
     /// The operator `sp` commands need it, launch itself does not.
     pub faux_mgs: Option<String>,
+    /// Whether MGS polls the SPs' sensors and reports them as metrics.
+    /// MGS reads every sensor on every SP once a second when this is on.
+    pub sensor_metrics: bool,
 }
 
 impl VoxelConfig {

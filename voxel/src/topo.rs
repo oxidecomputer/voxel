@@ -561,7 +561,12 @@ pub(crate) fn stage_config(
             fs::create_dir_all(&dir)?;
             fs::write(
                 dir.join(format!("mgs-config-switch{slot}.toml")),
-                mgs::switch_config(slot as u8, &fleet, &scrimlet_indices),
+                mgs::switch_config(
+                    slot as u8,
+                    &fleet,
+                    &scrimlet_indices,
+                    cfg.sp.sensor_metrics,
+                ),
             )?;
             if emu {
                 // The scrimlet only needs an address on its rack's SP network

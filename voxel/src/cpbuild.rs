@@ -614,7 +614,8 @@ async fn create_cp_tuf(
     let dendrite = fetch_dendrite_softnpu(&root, &manifest)?;
     let scrimlets = [0usize, num_gimlets.saturating_sub(1)];
     let fleet = voxel_config::sp::SpFleet::sim(num_gimlets);
-    let mgs_config = voxel_config::mgs::switch_config(0, &fleet, &scrimlets);
+    let mgs_config =
+        voxel_config::mgs::switch_config(0, &fleet, &scrimlets, false);
     recompose_switch_zone(
         &cargo_bay.join("gz/switch.tar.gz"),
         &dendrite,
@@ -815,6 +816,7 @@ pub(crate) fn recompose_lifted_gz(gz: &Utf8Path) -> Result<()> {
         0,
         &voxel_config::sp::SpFleet::sim(n),
         &[0, n.saturating_sub(1)],
+        false,
     );
     recompose_switch_zone(&gz.join("switch.tar.gz"), &dendrite, &mgs_config)
 }
