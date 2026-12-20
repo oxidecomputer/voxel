@@ -5,12 +5,14 @@ members = [
     "voxel-config",
     "voxel",
     "voxel-init",
+    "xtask",
 ]
 
 [workspace.dependencies]
 anyhow = "1.0.102"
 # The omicron commit voxel is pinned to. Bumping this rev is the new-omicron
-# motion; build.rs surfaces it to voxel image create. Keep all revs identical.
+# motion; build.rs surfaces it to voxel image create. Keep all revs identical
+# (except voxel's `commtest`, see voxel/Cargo.toml).
 rack-init-config = { git = "https://github.com/oxidecomputer/omicron", rev = "77901ac4bb2d6e1ac6dd7380b3758129b73f69cd" }
 wicketd-commission-types-versions = { git = "https://github.com/oxidecomputer/omicron", rev = "77901ac4bb2d6e1ac6dd7380b3758129b73f69cd" }
 wicketd-commission-client = { git = "https://github.com/oxidecomputer/omicron", rev = "77901ac4bb2d6e1ac6dd7380b3758129b73f69cd" }
@@ -21,7 +23,7 @@ expectorate = "1.2.0"
 # Our crates use only #[tokio::main] + tokio::time; libfalcon pulls its own
 # tokio features (they're additive), so we don't need "full".
 tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros", "time"] }
-libfalcon = { git = "https://github.com/oxidecomputer/falcon", rev = "7844ad970641155835d835ba1ac61eb1c0a1e20f" }
+libfalcon = { git = "https://github.com/oxidecomputer/falcon", rev = "b696349855b9d8e9d9cfe7539b8b531eeeb44cf7" }
 # Must be the rev libfalcon pins, so instance-spec component types unify.
 propolis-client = { git = "https://github.com/oxidecomputer/propolis", rev = "12b00ba88d088e0c61b2d4d26f765fc83f6a76b8" }
 futures = "0.3"
