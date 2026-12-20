@@ -83,6 +83,13 @@ pub(crate) const SIDECAR_BOARD: &str = "sidecar-c";
 pub(crate) const ROT_VARIANT: &str = "oxide-rot-1-selfsigned-bart";
 /// The RoT bootloader (bootleby) variant, matching [`ROT_VARIANT`]'s keyset.
 pub(crate) const BOOTLOADER_VARIANT: &str = "bart";
+
+/// The file names of the RoT slot A and slot B images in a firmware
+/// directory. [`TufRepoSource::extract_firmware_into`] and
+/// `permslip::fetch` write these files, and launch reads them.
+pub(crate) const ROT_A_ZIP: &str = "rot-a.zip";
+pub(crate) const ROT_B_ZIP: &str = "rot-b.zip";
+
 /// The bart keyset's root key table hash, which the emulated RoTs enforce
 /// from their CMPA. v2 tags each RoT artifact with its keyset, so the image is
 /// selected by this hash.
@@ -482,8 +489,8 @@ impl TufRepoSource {
         //
         // `FirmwareSet` has no field for the slot B image. Launch looks for
         // rot-b.zip in the firmware directory.
-        let rot_a = dir.join("rot-a.zip");
-        let rot_b = dir.join("rot-b.zip");
+        let rot_a = dir.join(ROT_A_ZIP);
+        let rot_b = dir.join(ROT_B_ZIP);
         if let Layout::V2 { rot_a: member_a, rot_b: member_b, .. } =
             &self.layout
         {
@@ -699,7 +706,7 @@ mod tests {
         // Every one of these is a hubris archive, i.e. a zip: SP and
         // bootloader artifacts carry a .tar.gz name but are zips, and the RoT
         // slot archives come out of a real tarball.
-        let rot_b = dir.join("rot-b.zip");
+        let rot_b = dir.join(ROT_B_ZIP);
         for path in [&fw.gimlet, &fw.sidecar, &fw.rot_a, &rot_b, &fw.bootleby] {
             let bytes = std::fs::read(path).expect("read extracted firmware");
             assert!(bytes.len() > 1024, "{path} is implausibly small");

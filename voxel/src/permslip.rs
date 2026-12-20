@@ -9,7 +9,7 @@
 //! The SP images are not in permslip. See [`crate::sp_release`].
 
 use crate::sp_host::{FETCH, fetch_text};
-use crate::tufrepo::{BOOTLOADER_VARIANT, ROT_VARIANT};
+use crate::tufrepo::{BOOTLOADER_VARIANT, ROT_A_ZIP, ROT_B_ZIP, ROT_VARIANT};
 use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
 use serde::Deserialize;
@@ -54,21 +54,19 @@ impl Source {
     }
 }
 
-/// The file names [`fetch`] gives the RoT images and the bootloader.
-const ROT_FILE: &str = "rot-a.zip";
-const ROT_B_FILE: &str = "rot-b.zip";
+/// The file name [`fetch`] gives the bootloader.
 const BOOTLOADER_FILE: &str = "bootleby.zip";
 
 /// The files [`fetch`] writes.
 pub(crate) fn files() -> [String; 3] {
-    [ROT_FILE.into(), ROT_B_FILE.into(), BOOTLOADER_FILE.into()]
+    [ROT_A_ZIP.into(), ROT_B_ZIP.into(), BOOTLOADER_FILE.into()]
 }
 
 /// The images to take from the manifests, as (manifest kind, artifact name,
 /// file name).
 fn wanted() -> [(&'static str, String, &'static str); 2] {
     [
-        ("gimlet_rot", ROT_VARIANT.into(), ROT_FILE),
+        ("gimlet_rot", ROT_VARIANT.into(), ROT_A_ZIP),
         (
             "gimlet_rot_bootloader",
             format!("gimlet_rot_bootloader-{BOOTLOADER_VARIANT}"),
@@ -103,7 +101,7 @@ pub(crate) fn fetch(pins: &str, dir: &Utf8Path) -> Result<()> {
             .with_context(|| format!("{PIN_FILE} names no {kind} {name}"))?;
         fetch_into(source.image_hash(), &name, dir, file)?;
         if let Source::CompositeRot { archive_b, .. } = source {
-            fetch_into(&archive_b.hash, &name, dir, ROT_B_FILE)?;
+            fetch_into(&archive_b.hash, &name, dir, ROT_B_ZIP)?;
         }
     }
     Ok(())

@@ -630,14 +630,14 @@ fn stage_sp_emu(
     };
     // sp-emu emulates the RoT in the same process as the SP. `rot.image` is
     // the RoT's slot A image.
-    let rot = fw_dir.join("rot-a.zip");
+    let rot = fw_dir.join(crate::tufrepo::ROT_A_ZIP);
     fs::copy(&rot, out.join("rot.image"))
         .with_context(|| format!("stage RoT image from {rot}"))?;
     // A firmware directory can lack a slot B image, and the RoT's slot B is
     // then left erased. In that case, remove a slot B image that an earlier
     // launch staged, so that sp-emu does not flash it beside this firmware's
     // slot A image.
-    let rot_b = fw_dir.join("rot-b.zip");
+    let rot_b = fw_dir.join(crate::tufrepo::ROT_B_ZIP);
     let staged_b = out.join(crate::sp_host::ROT_B_IMAGE);
     if rot_b.exists() {
         fs::copy(&rot_b, &staged_b)
