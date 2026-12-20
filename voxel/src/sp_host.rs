@@ -92,6 +92,10 @@ pub(crate) fn run(args: &[&str]) -> anyhow::Result<()> {
 const ROT_FLASH_FILES: [&str; 3] =
     ["sp-rot-flash.bin", "sp-rot-flash.bin.erased", "sp-rot-flash.bin.nv"];
 
+/// The RoT slot B image in a fleet directory. Launch stages it when the
+/// firmware has one.
+pub(crate) const ROT_B_IMAGE: &str = "rot-b.image";
+
 /// One SP's sp-emu environment.
 ///
 /// sp-emu serves the switch0 view on `SP_EMU_BRIDGE` and the switch1 view on
@@ -124,6 +128,9 @@ fn sp_env(
     }
     if rot {
         env.push(("SP_EMU_ROT_FLASH", format!("{dir}/rot.image")));
+        if dir.join(ROT_B_IMAGE).exists() {
+            env.push(("SP_EMU_ROT_IMAGE_B", format!("{dir}/{ROT_B_IMAGE}")));
+        }
         if dir.join("bootleby.zip").exists() {
             env.push(("SP_EMU_ROT_BOOTLEBY", format!("{dir}/bootleby.zip")));
         } else {
@@ -967,8 +974,8 @@ pub(crate) fn up(
         }
         // Remove RoT flash left by an earlier rack; the state dir outlives a
         // destroy. sp-emu loads an existing RoT flash file in place of the
-        // staged RoT image. With the file gone, sp-emu writes the staged
-        // image to a new one.
+        // staged RoT images. With the file gone, sp-emu writes the staged
+        // images to a new one.
         for file in ROT_FLASH_FILES {
             let _ = std::fs::remove_file(state.join(file));
         }

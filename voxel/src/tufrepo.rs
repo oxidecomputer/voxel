@@ -60,6 +60,7 @@ enum Layout {
         phase1: String,
         phase2: String,
         rot_a: String,
+        rot_b: String,
     },
 }
 
@@ -218,6 +219,7 @@ impl TufRepoSource {
         let mut phase1 = None;
         let mut phase2 = None;
         let mut rot_a = None;
+        let mut rot_b = None;
         let mut corpus = Vec::new();
         let mut firmware = Vec::new();
         for a in artifacts {
@@ -244,11 +246,12 @@ impl TufRepoSource {
                 "os_phase2" if tag("os_variant") == Some(HOST_VARIANT) => {
                     phase2 = Some(member);
                 }
-                "rot"
-                    if tag("rot_rkth") == Some(BART_RKTH)
-                        && tag("rot_slot") == Some("a") =>
-                {
-                    rot_a = Some(member);
+                "rot" if tag("rot_rkth") == Some(BART_RKTH) => {
+                    match tag("rot_slot") {
+                        Some("a") => rot_a = Some(member),
+                        Some("b") => rot_b = Some(member),
+                        _ => {}
+                    }
                 }
                 "rot_bootloader" if tag("rot_rkth") == Some(BART_RKTH) => {
                     firmware.push(Firmware {
@@ -292,6 +295,7 @@ impl TufRepoSource {
                 phase1: need(phase1, "os_phase1")?,
                 phase2: need(phase2, "os_phase2")?,
                 rot_a: need(rot_a, "slot A RoT for the bart keyset")?,
+                rot_b: need(rot_b, "slot B RoT for the bart keyset")?,
             },
             hashes: v2_target_hashes(&mut zip)?,
             corpus,
@@ -437,7 +441,7 @@ impl TufRepoSource {
     }
 
     /// Extract the firmware a voxel emulated fleet boots into `dir`: the
-    /// gimlet and sidecar SP images, the RoT slot A image, and the RoT
+    /// gimlet and sidecar SP images, the RoT image for each slot, and the RoT
     /// bootloader. SP and bootloader artifacts are hubris zips carrying a
     /// `.tar.gz` name; RoT artifacts really are gzipped tarballs, holding the
     /// per-slot archives.
@@ -470,34 +474,41 @@ impl TufRepoSource {
             &bootleby,
         )?;
 
-        // The RoT composite holds archive-a.zip and archive-b.zip; slot A is
-        // what launch flashes, and bootleby verifies it. v2 tags the slots
-        // apart, so load already picked slot A.
-        if let Layout::V2 { rot_a, .. } = &self.layout {
-            let dest = dir.join("rot-a.zip");
-            extract_member(&mut zip, rot_a, &dest)?;
-            return Ok(FirmwareSet { gimlet, sidecar, rot_a: dest, bootleby });
+        // v2 has each slot's image as its own target, and load already found
+        // them. v1 has one composite tarball that holds archive-a.zip and
+        // archive-b.zip. The slot B image has no entry in `FirmwareSet`.
+        // Launch looks for rot-b.zip in the firmware directory.
+        let rot_a = dir.join("rot-a.zip");
+        let rot_b = dir.join("rot-b.zip");
+        if let Layout::V2 { rot_a: member_a, rot_b: member_b, .. } =
+            &self.layout
+        {
+            extract_member(&mut zip, member_a, &rot_a)?;
+            extract_member(&mut zip, member_b, &rot_b)?;
+            return Ok(FirmwareSet { gimlet, sidecar, rot_a, bootleby });
         }
         let rot_member = find("gimlet_rot", ROT_VARIANT)?;
         let mut archive = member_tar(&mut zip, rot_member)?;
-        let mut rot_a = None;
+        let mut missing = vec!["archive-a.zip", "archive-b.zip"];
         for entry in archive.entries().context("read RoT composite entries")? {
             let mut entry = entry?;
             let path = entry.path()?.into_owned();
-            let is_a = path.file_name().is_some_and(|n| n == "archive-a.zip");
-            if !is_a {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
-            }
-            let dest = dir.join("rot-a.zip");
+            };
+            let dest = match name {
+                "archive-a.zip" => &rot_a,
+                "archive-b.zip" => &rot_b,
+                _ => continue,
+            };
             entry
-                .unpack(&dest)
-                .with_context(|| format!("unpack RoT slot A into {dir}"))?;
-            rot_a = Some(dest);
-            break;
+                .unpack(dest)
+                .with_context(|| format!("unpack {name} into {dir}"))?;
+            missing.retain(|m| *m != name);
         }
-        let rot_a = rot_a.with_context(|| {
-            format!("{ROT_VARIANT} in {} carries no archive-a.zip", self.path)
-        })?;
+        if let Some(name) = missing.first() {
+            bail!("{ROT_VARIANT} in {} has no {name}", self.path);
+        }
 
         Ok(FirmwareSet { gimlet, sidecar, rot_a, bootleby })
     }
@@ -683,7 +694,8 @@ mod tests {
         // Every one of these is a hubris archive, i.e. a zip: SP and
         // bootloader artifacts carry a .tar.gz name but are zips, and the RoT
         // slot archives come out of a real tarball.
-        for path in [&fw.gimlet, &fw.sidecar, &fw.rot_a, &fw.bootleby] {
+        let rot_b = dir.join("rot-b.zip");
+        for path in [&fw.gimlet, &fw.sidecar, &fw.rot_a, &rot_b, &fw.bootleby] {
             let bytes = std::fs::read(path).expect("read extracted firmware");
             assert!(bytes.len() > 1024, "{path} is implausibly small");
             assert_eq!(&bytes[..2], b"PK", "{path} is not a zip");

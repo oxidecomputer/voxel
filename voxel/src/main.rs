@@ -108,8 +108,9 @@ enum Cmd {
         #[arg(long, conflicts_with = "emu")]
         init_rss: bool,
         /// Run the emulated fleet on the firmware in DIR instead of the
-        /// image's own: sp-gimlet-c.zip, sp-sidecar-c.zip, rot-a.zip and
-        /// bootleby.zip, laid out as `image create --from-tuf` extracts them.
+        /// image's own: sp-gimlet-c.zip, sp-sidecar-c.zip, rot-a.zip, rot-b.zip
+        /// and bootleby.zip, laid out as `image create --from-tuf` extracts
+        /// them. Without rot-b.zip the RoT's slot B is left erased.
         ///
         /// For trying a hubris build before it ships. The rack then reports a
         /// release it is not running, so say so wherever that is claimed.

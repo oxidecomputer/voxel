@@ -632,6 +632,18 @@ fn stage_sp_emu(
     let rot = fw_dir.join("rot-a.zip");
     fs::copy(&rot, out.join("rot.image"))
         .with_context(|| format!("stage RoT image from {rot}"))?;
+    // A firmware directory written by an older voxel has no slot B image.
+    // The RoT's slot B is then left erased. Remove a slot B image staged by
+    // an earlier launch, so that it is not used with this firmware.
+    let rot_b = fw_dir.join("rot-b.zip");
+    let staged_b = out.join(crate::sp_host::ROT_B_IMAGE);
+    if rot_b.exists() {
+        fs::copy(&rot_b, &staged_b)
+            .with_context(|| format!("stage RoT slot B image from {rot_b}"))?;
+    } else if staged_b.exists() {
+        fs::remove_file(&staged_b)
+            .with_context(|| format!("remove stale {staged_b}"))?;
+    }
     // A staged bootleby turns on sp-emu secure boot.
     let bootleby = fw_dir.join("bootleby.zip");
     if bootleby.exists() {
