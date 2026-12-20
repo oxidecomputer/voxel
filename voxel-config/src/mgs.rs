@@ -99,8 +99,7 @@ const PORT_COMMENT: &str = r#"# `[[switch.port.*]]` defines the local data link 
 # logical ID of the remote SP ("sled 7", "switch 1", etc.), which must have an
 # entry for each member of `[[switch.location.description]]` above."#;
 
-const METRICS_COMMENT: &str = r#"[metrics]
-# MGS reads every sensor on every SP once a second when metrics are enabled.
+const METRICS_COMMENT: &str = r#"# MGS reads every sensor on every SP once a second when metrics are enabled.
 # voxel sets this from `sp.sensor_metrics`."#;
 
 const FOOTER: &str = r#"[log]
@@ -177,6 +176,7 @@ fn switch0_config(
         writeln!(o).unwrap();
     }
 
+    writeln!(o, "[metrics]").unwrap();
     writeln!(o, "{METRICS_COMMENT}").unwrap();
     writeln!(o, "disabled = {}", !sensor_metrics).unwrap();
     writeln!(o).unwrap();
