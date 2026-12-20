@@ -107,12 +107,15 @@ enum Cmd {
         /// commission API. sp-sim only.
         #[arg(long, conflicts_with = "emu")]
         init_rss: bool,
-        /// Run the emulated fleet on the firmware in DIR instead of the
-        /// image's own: sp-gimlet-c.zip, sp-sidecar-c.zip, rot-a.zip and
-        /// bootleby.zip, laid out as `image create --from-tuf` extracts them.
+        /// Run the emulated fleet on the firmware in DIR in place of the
+        /// image's firmware. DIR holds sp-gimlet-c.zip, sp-sidecar-c.zip,
+        /// rot-a.zip, rot-b.zip, and bootleby.zip, named as `image create
+        /// --from-tuf` names them. If DIR has no rot-b.zip, the RoT's slot B
+        /// is left erased.
         ///
-        /// For trying a hubris build before it ships. The rack then reports a
-        /// release it is not running, so say so wherever that is claimed.
+        /// Use this to try a hubris build before it is released. The rack
+        /// still reports the image's release while the fleet runs other
+        /// firmware, so mention that wherever the release is quoted.
         #[arg(long, value_name = "DIR", value_parser = abs_path)]
         sp_firmware: Option<Utf8PathBuf>,
     },

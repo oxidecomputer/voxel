@@ -86,13 +86,23 @@ pub(crate) fn run(args: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// One SP's sp-emu environment.
+/// The files in an SP's state directory that hold the emulated RoT's flash.
+/// sp-emu writes the flash contents, a map of the erased pages, and a record
+/// of the hubris archive that each flash region was written from.
+const ROT_FLASH_FILES: [&str; 3] =
+    ["sp-rot-flash.bin", "sp-rot-flash.bin.erased", "sp-rot-flash.bin.nv"];
+
+/// The file name of the RoT slot B image in a fleet directory. Launch stages
+/// the file when the firmware directory has a slot B image.
+pub(crate) const ROT_B_IMAGE: &str = "rot-b.image";
+
+/// Returns the environment variables that one SP's sp-emu is started with.
 ///
-/// sp-emu serves the switch0 view on `SP_EMU_BRIDGE` and the switch1 view on
-/// the next port, which is exactly the pair `mgs::switch_config` emits for the
-/// two switch slots. The host power bridge is on the port after that pair.
-/// `SP_EMU_WALL_TICK` paces the SP's clock by the wall clock. `SP_EMU_IDLE_MS`
-/// is the idle throttle period.
+/// sp-emu serves the SP to switch0's MGS on the `SP_EMU_BRIDGE` port, and to
+/// switch1's MGS on the next port. `mgs::switch_config` writes the same two
+/// ports into the configs for the two switch slots. The host power bridge
+/// listens on the port after those two. `SP_EMU_WALL_TICK` paces the SP's
+/// clock by the wall clock. `SP_EMU_IDLE_MS` is the idle throttle period.
 fn sp_env(
     dir: &Utf8Path,
     addr: &str,
@@ -118,6 +128,9 @@ fn sp_env(
     }
     if rot {
         env.push(("SP_EMU_ROT_FLASH", format!("{dir}/rot.image")));
+        if dir.join(ROT_B_IMAGE).exists() {
+            env.push(("SP_EMU_ROT_IMAGE_B", format!("{dir}/{ROT_B_IMAGE}")));
+        }
         if dir.join("bootleby.zip").exists() {
             env.push(("SP_EMU_ROT_BOOTLEBY", format!("{dir}/bootleby.zip")));
         } else {
@@ -959,9 +972,17 @@ pub(crate) fn up(
         if !st.success() {
             bail!("sp-emu flash failed for port {} ({st})", sp.base_port);
         }
-        // Remove host flash left by an earlier rack; the state dir outlives a
-        // destroy. Chip 0 (slot A) is seeded with the release's phase 1 and
-        // sp-emu creates chip 1 as a copy of it.
+        // `voxel destroy` leaves the state directory in place, so it can
+        // hold the RoT flash of an earlier rack. sp-emu loads an existing
+        // RoT flash file and ignores the staged RoT images. Remove the
+        // files, so that sp-emu builds a new flash from the staged images.
+        for file in ROT_FLASH_FILES {
+            let _ = std::fs::remove_file(state.join(file));
+        }
+        // Remove the host flash of an earlier rack for the same reason.
+        // Chip 0 is host flash slot A. A gimlet's chip 0 is seeded below
+        // with the release's phase 1 image, and sp-emu creates chip 1 as a
+        // copy of chip 0.
         let chip0 = state.join("qspi-flash.bin");
         let _ = std::fs::remove_file(&chip0);
         let _ = std::fs::remove_file(state.join("qspi-flash-1.bin"));
