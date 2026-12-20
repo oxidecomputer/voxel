@@ -440,11 +440,13 @@ impl TufRepoSource {
         Ok((need(boot_image, "zfs.img")?, need(phase1, "gimlet.rom")?))
     }
 
-    /// Extract the firmware a voxel emulated fleet boots into `dir`: the
+    /// Extract into `dir` the firmware that an emulated fleet runs: the
     /// gimlet and sidecar SP images, the RoT image for each slot, and the RoT
-    /// bootloader. SP and bootloader artifacts are hubris zips carrying a
-    /// `.tar.gz` name; RoT artifacts really are gzipped tarballs, holding the
-    /// per-slot archives.
+    /// bootloader.
+    ///
+    /// SP and bootloader artifacts are hubris zips, although their names end
+    /// in `.tar.gz`. A v1 RoT artifact is a real gzipped tarball, which holds
+    /// the hubris zip for each slot.
     pub(crate) fn extract_firmware_into(
         &self,
         dir: &Utf8Path,
@@ -474,10 +476,12 @@ impl TufRepoSource {
             &bootleby,
         )?;
 
-        // v2 has each slot's image as its own target, and load already found
-        // them. v1 has one composite tarball that holds archive-a.zip and
-        // archive-b.zip. The slot B image has no entry in `FirmwareSet`.
-        // Launch looks for rot-b.zip in the firmware directory.
+        // A v2 repo has each slot's image as its own target, and `load` has
+        // already found both. A v1 repo has one composite tarball, which
+        // holds archive-a.zip and archive-b.zip.
+        //
+        // `FirmwareSet` has no field for the slot B image. Launch looks for
+        // rot-b.zip in the firmware directory.
         let rot_a = dir.join("rot-a.zip");
         let rot_b = dir.join("rot-b.zip");
         if let Layout::V2 { rot_a: member_a, rot_b: member_b, .. } =
@@ -489,6 +493,7 @@ impl TufRepoSource {
         }
         let rot_member = find("gimlet_rot", ROT_VARIANT)?;
         let mut archive = member_tar(&mut zip, rot_member)?;
+        // The slot archives that have not been found in the composite yet.
         let mut missing = vec!["archive-a.zip", "archive-b.zip"];
         for entry in archive.entries().context("read RoT composite entries")? {
             let mut entry = entry?;

@@ -810,7 +810,8 @@ pub(crate) fn recompose_lifted_gz(gz: &Utf8Path) -> Result<()> {
     let root = build_root()?;
     let manifest = fetch_omicron_raw(&root, commit, "package-manifest.toml")?;
     let dendrite = fetch_dendrite_softnpu(&root, &manifest)?;
-    // Baked default. The switch enforcer installs the launch's config.
+    // This config is the default that is baked into the image. At launch,
+    // the switch enforcer replaces it with the launch's config.
     let n = num_gimlets();
     let mgs_config = voxel_config::mgs::switch_config(
         0,

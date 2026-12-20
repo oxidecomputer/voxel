@@ -116,12 +116,15 @@ mode = "stderr-terminal"
 #if_exists = "append"
 "#;
 
-/// Generate switch0's MGS-sim config from the SP `fleet`, with scrimlets at sled
-/// indices `scrimlets` (exactly two: switch0/switch1's MGS run there). The
-/// `[[switch.port]]` table - addresses, ports, fake-interfaces, ignition
-/// targets - is derived from the fleet, so MGS and the SP provider agree by
-/// construction (the sidecar SP is the switch port; each gimlet SP is a sled
-/// port).
+/// Generate the MGS config for switch0. `fleet` is the rack's SP fleet.
+/// `scrimlets` holds the sled indices of the two scrimlets, which is where
+/// the MGS for switch0 and the MGS for switch1 run.
+///
+/// The `[[switch.port]]` entries are written from `fleet`: a switch port for
+/// the sidecar SP, and a sled port for each gimlet SP. The addresses, the
+/// fake interface, and the ignition target in each entry come from the
+/// fleet's `Sp`. The SP provider is configured from the same `Sp`, so MGS
+/// and the SPs cannot disagree about them.
 fn switch0_config(
     fleet: &SpFleet,
     scrimlets: &[usize],
@@ -180,10 +183,11 @@ fn switch0_config(
 
     write!(o, "{FOOTER}").unwrap();
 
-    // The emulator answers MGS far slower than sp-sim (RPCs take seconds), so when
-    // any SP is emulator-backed, widen MGS's per-attempt RPC timeout or discovery
-    // spuriously fails. The "SP online" gate (voxel-init) covers the long boot;
-    // this only needs to cover a single slow RPC. sp-sim keeps the tight default.
+    // An emulated SP can take seconds to answer one MGS request, which is
+    // much slower than sp-sim. MGS discovery fails against an emulated SP
+    // with the default per-attempt timeout, so use the longer timeout when
+    // any SP in the fleet is emulated. The timeout has to cover one slow
+    // request and no more. voxel-init waits separately for the SPs to boot.
     if fleet.has_emu() {
         o = o.replace(
             &format!(
@@ -195,12 +199,14 @@ fn switch0_config(
     o
 }
 
-/// Render the MGS-simulator config for the switch zone in `slot` (0 or 1) for the
-/// given SP `fleet`, with scrimlets at `scrimlets` (two sled indices).
+/// Render the MGS config for the switch zone in `slot` (0 or 1). `fleet` is
+/// the rack's SP fleet, and `scrimlets` holds the sled indices of the two
+/// scrimlets.
 ///
-/// Slot 0 is switch0; any other slot derives its config by rewriting the
-/// `fake-switch0` interface name and each simulated SP port's trailing instance
-/// digit to the slot number (see the module docs).
+/// Slot 0 gets the switch0 config. Any other slot gets the switch0 config
+/// with two changes: the interface name `fake-switch0` becomes
+/// `fake-switch{slot}`, and the last digit of each SP port becomes the slot
+/// number. The module docs describe the port scheme.
 ///
 /// MGS polls the SPs' sensors only when `sensor_metrics` is true.
 pub fn switch_config(
@@ -245,7 +251,8 @@ mod tests {
     use super::*;
 
     /// The a4x2 4-sled switch0 config with voxel's `[metrics]` section added.
-    /// Generation must reproduce this byte-for-byte.
+    /// [`switch_config`] must return exactly this text for slot 0 of a 4-sled
+    /// sim fleet.
     const REFERENCE_4SLED: &str = r#"#
 # Oxide API: example configuration file
 #
@@ -384,8 +391,7 @@ mode = "stderr-terminal"
 
     #[test]
     fn four_sled_switch0_is_byte_exact_to_reference() {
-        // The generator must reproduce the live-validated 4-sled config exactly -
-        // the default `sim` fleet keeps MGS on loopback, so nothing changes.
+        // A sim fleet has every SP on loopback, as the reference does.
         assert_eq!(
             switch_config(0, &SpFleet::sim(4), &[0, 3], false),
             REFERENCE_4SLED
@@ -403,9 +409,8 @@ mode = "stderr-terminal"
 
     #[test]
     fn emulated_backend_repoints_mgs_off_loopback() {
-        // The pluggable bit: an emulated fleet swaps the MGS address but keeps
-        // the port scheme + structure (still valid, still byte-identical except
-        // the host).
+        // MGS reaches an emulated fleet's SPs at the SP host's address, on
+        // the same ports as a sim fleet's SPs.
         let host = crate::config::sp_host_addr(0);
         let s = switch_config(
             0,
@@ -437,7 +442,7 @@ mode = "stderr-terminal"
 
     #[test]
     fn emu_fleet_widens_mgs_timeout() {
-        // Any emulator-backed SP -> lenient per-attempt RPC timeout.
+        // One emulated SP is enough to select the longer timeout.
         let f = SpFleet::sim_with_emu(
             &[0, 1, 2, 3],
             &["sidecar".into()],
@@ -446,7 +451,7 @@ mode = "stderr-terminal"
         let s = switch_config(0, &f, &[0, 3], false);
         assert!(s.contains("per_attempt_timeout_millis = 15000"));
         assert!(!s.contains("per_attempt_timeout_millis = 2000"));
-        // All-sim keeps the tight default (byte-exact reference unaffected).
+        // A fleet with no emulated SP keeps the default timeout.
         let sim = switch_config(0, &SpFleet::sim(4), &[0, 3], false);
         assert!(sim.contains("per_attempt_timeout_millis = 2000"));
     }

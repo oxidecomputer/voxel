@@ -283,20 +283,24 @@ pub struct Falcon {
     pub ssh_pubkey: Option<String>,
 }
 
-/// The binaries voxel stages to run an `--emu` rack's SP fleet, and whether
-/// MGS polls the fleet's sensors. Firmware does NOT live here: an image built
-/// with --from-tuf carries the release's own SP, RoT and bootloader images and
-/// launch uses those, with `--sp-firmware` overriding them for one launch.
+/// Settings for the SP fleet of an `--emu` rack: the binaries that voxel
+/// stages to run the fleet, and whether MGS polls the fleet's sensors.
+///
+/// Firmware is not configured here. An image built with `--from-tuf` has the
+/// release's SP, RoT, and bootloader images, and launch uses them.
+/// `--sp-firmware` replaces them for one launch.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SpCfg {
-    /// sp-emu binary override for the fleet on the falcon host. Unset, launch
-    /// takes the sp-emu next to the voxel binary, else sp-emu from PATH, else
-    /// fetches voxel's pinned buildomat build into ~/.cache/voxel.
+    /// Path of the sp-emu binary that runs the fleet on the falcon host.
+    /// When this is unset, launch uses the sp-emu next to the voxel binary.
+    /// If there is none, launch uses the sp-emu on PATH. If there is none
+    /// there either, launch fetches the build that voxel pins from buildomat
+    /// into ~/.cache/voxel.
     pub emu_bin: Option<String>,
-    /// faux-mgs binary override. Unset, voxel looks in the same places as
-    /// for sp-emu.
-    /// The operator `sp` commands need it, launch itself does not.
+    /// Path of the faux-mgs binary. When this is unset, voxel looks for
+    /// faux-mgs in the same places as for sp-emu. The `voxel sp` commands
+    /// run faux-mgs. Launch does not.
     pub faux_mgs: Option<String>,
     /// Whether MGS polls the SPs' sensors and reports them as metrics.
     /// MGS reads every sensor on every SP once a second when this is on.

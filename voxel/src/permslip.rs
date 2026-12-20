@@ -109,7 +109,8 @@ pub(crate) fn fetch(pins: &str, dir: &Utf8Path) -> Result<()> {
     Ok(())
 }
 
-/// Fetch the image with this hash and write it to `file` in `dir`.
+/// Fetch the image with this hash and write it to `file` in `dir`. `name`
+/// is the artifact's name, which the progress message prints.
 fn fetch_into(
     hash: &str,
     name: &str,

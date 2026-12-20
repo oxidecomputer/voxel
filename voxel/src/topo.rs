@@ -628,13 +628,15 @@ fn stage_sp_emu(
              point --sp-firmware at a directory of SP/RoT images"
         );
     };
-    // sp-emu runs the RoT in-process over sprot.
+    // sp-emu emulates the RoT in the same process as the SP. `rot.image` is
+    // the RoT's slot A image.
     let rot = fw_dir.join("rot-a.zip");
     fs::copy(&rot, out.join("rot.image"))
         .with_context(|| format!("stage RoT image from {rot}"))?;
-    // A firmware directory written by an older voxel has no slot B image.
-    // The RoT's slot B is then left erased. Remove a slot B image staged by
-    // an earlier launch, so that it is not used with this firmware.
+    // A firmware directory can lack a slot B image, and the RoT's slot B is
+    // then left erased. In that case, remove a slot B image that an earlier
+    // launch staged, so that sp-emu does not flash it beside this firmware's
+    // slot A image.
     let rot_b = fw_dir.join("rot-b.zip");
     let staged_b = out.join(crate::sp_host::ROT_B_IMAGE);
     if rot_b.exists() {
