@@ -285,19 +285,35 @@ pub(crate) async fn validate(
             .next()
             .unwrap_or(&net.infra_prefix)
             .to_string();
-        let gw = std::process::Command::new(crate::net::ROUTE)
-            .args(["-n", "get", &dest])
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .and_then(|s| {
-                s.lines().find_map(|l| {
-                    l.trim()
-                        .strip_prefix("gateway:")
-                        .map(|g| g.trim().to_string())
+        let linux_gw = || {
+            // `198.51.100.0 via 172.30.199.10 dev voxel_ext0 src ...`
+            let out = std::process::Command::new("ip")
+                .args(["route", "get", &dest])
+                .output()
+                .ok()?;
+            String::from_utf8_lossy(&out.stdout)
+                .split_whitespace()
+                .skip_while(|t| *t != "via")
+                .nth(1)
+                .map(str::to_string)
+        };
+        let gw = if cfg!(target_os = "linux") {
+            linux_gw()
+        } else {
+            std::process::Command::new(crate::net::ROUTE)
+                .args(["-n", "get", &dest])
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .and_then(|s| {
+                    s.lines().find_map(|l| {
+                        l.trim()
+                            .strip_prefix("gateway:")
+                            .map(|g| g.trim().to_string())
+                    })
                 })
-            })
-            .unwrap_or_else(|| "(none)".into());
+        }
+        .unwrap_or_else(|| "(none)".into());
         println!("    rack{} {} -> {gw}", rack + 1, net.infra_prefix);
     }
     Ok(())

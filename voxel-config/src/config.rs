@@ -46,9 +46,14 @@ const TRANSIT_ASN_BASE: u32 = 65100;
 /// assignment; voxel-init verifies staged names against the node's real links.
 const FRR_IFACE_BASE: usize = 8;
 
-// Serial numbers are 8 ascii chars starting with '2'; the 7 char prefix
-// leaves one numeral for the sled index.
-pub const SLED_SERIAL_PREFIX: &str = "2FAKE00";
+/// Serial number of the sled with this index.
+///
+/// Serial numbers are 8 ascii chars starting with '2'. The sled's SMBIOS
+/// table, its SP, and its RSS and trust quorum membership all name the sled
+/// by this serial.
+pub fn sled_serial(index: usize) -> String {
+    format!("2FAKE{index:03}")
+}
 
 /// Part number shared by all fake sleds.
 pub const SLED_PART_NUMBER: &str = "913-0000019";
@@ -205,14 +210,24 @@ impl External {
         Some(ip.to_string())
     }
 
-    /// Builder VM address: host_ip - 1 with subnet's prefix length. None if
-    /// either address is unusable.
+    /// Persistent builder VM address: host_ip - 1 with subnet's prefix
+    /// length. None if either address is unusable.
     pub fn builder_net(&self) -> Option<String> {
+        self.net_below_host(1)
+    }
+
+    /// Image-build VM address: host_ip - 2. An image is baked while the
+    /// persistent builder is still up, so the two cannot share one.
+    pub fn image_build_net(&self) -> Option<String> {
+        self.net_below_host(2)
+    }
+
+    fn net_below_host(&self, below: u32) -> Option<String> {
         let host: std::net::Ipv4Addr = self.host_ip.parse().ok()?;
         if !self.ip_is_usable(host) {
             return None;
         }
-        let prev = u32::from(host).checked_sub(1)?;
+        let prev = u32::from(host).checked_sub(below)?;
         let ip = std::net::Ipv4Addr::from(prev);
         if !self.ip_is_usable(ip) {
             return None;
@@ -245,6 +260,14 @@ pub struct Falcon {
     ///
     /// Applies to rack nodes and the image-build VM alike.
     pub propolis_binary: Option<String>,
+    /// The P4 program that propolis loads for a scrimlet's SoftNPU switch on
+    /// a Linux host: a `libsidecar_lite.so` built for Linux. `None` ->
+    /// `$PROPOLIS_SOFTNPU_P4_PROGRAM`, else the `libsidecar_lite.so` next to
+    /// the voxel binary, which is where the release bundle puts it.
+    ///
+    /// An illumos host does not read this. There the scrimlet sends the
+    /// program to propolis from inside the guest.
+    pub softnpu_program: Option<String>,
     /// An SSH public key (as a file path) staged into every node's cargo-bay as
     /// `root_authorized_keys`, which voxel-init syncs into the root's
     /// `authorized_keys` file.
@@ -260,20 +283,28 @@ pub struct Falcon {
     pub ssh_pubkey: Option<String>,
 }
 
-/// The binaries voxel stages to run an `--emu` rack's SP fleet. Firmware does
-/// NOT live here: an image built with --from-tuf carries the release's own SP,
-/// RoT and bootloader images and launch uses those, with `--sp-firmware`
-/// overriding them for one launch.
+/// Settings for the SP fleet of an `--emu` rack: the binaries that voxel
+/// stages to run the fleet, and whether MGS polls the fleet's sensors.
+///
+/// Firmware is not configured here. An image built with `--from-tuf` has the
+/// release's SP, RoT, and bootloader images, and launch uses them.
+/// `--sp-firmware` replaces them for one launch.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SpCfg {
-    /// sp-emu binary override for the fleet on the falcon host. Unset, launch
-    /// takes sp-emu from PATH, else fetches voxel's pinned buildomat build
+    /// Path of the sp-emu binary that runs the fleet on the falcon host.
+    /// When this is unset, launch uses the sp-emu next to the voxel binary.
+    /// If there is none, launch uses the sp-emu on PATH. If there is none
+    /// there either, launch fetches the build that voxel pins from buildomat
     /// into ~/.cache/voxel.
     pub emu_bin: Option<String>,
-    /// faux-mgs binary override; PATH, then the pinned build, like sp-emu.
-    /// The operator `sp` commands need it, launch itself does not.
+    /// Path of the faux-mgs binary. When this is unset, voxel looks for
+    /// faux-mgs in the same places as for sp-emu. The `voxel sp` commands
+    /// run faux-mgs. Launch does not.
     pub faux_mgs: Option<String>,
+    /// Whether MGS polls the SPs' sensors and reports them as metrics.
+    /// MGS reads every sensor on every SP once a second when this is on.
+    pub sensor_metrics: bool,
 }
 
 impl VoxelConfig {
@@ -339,6 +370,23 @@ pub struct Topology {
     pub sled_disk_gb: u64,
     /// Per-router guest RAM, GiB (default 4).
     pub router_memory_gb: u64,
+    /// Sleds get a VMM reservoir and U.2 disks sized for customer disks.
+    /// Requires nested virtualization on the host.
+    pub instances: bool,
+    /// Per-U.2 disk size, GiB (default 20, or 300 with instances).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub u2_disk_gb: Option<u64>,
+    /// Percent of sled RAM in the VMM reservoir (default 0, or 40 with
+    /// instances).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vmm_reservoir_percentage: Option<u8>,
+    /// Whether bhyve tracks dirty pages for the instances on the sleds.
+    /// Unset means off on a Linux host and on elsewhere. With tracking off,
+    /// an instance cannot be migrated to another sled. With tracking on, an
+    /// instance on a Linux host is several times slower until the fix for
+    /// illumos issue 18903 is in Helios. Has no effect without `instances`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_dirty_tracking: Option<bool>,
     /// Static host-LAN address added as a secondary on ce's uplink, giving the
     /// host route a stable nexthop. Unset -> read ce's DHCP lease over serial.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -356,8 +404,38 @@ impl Default for Topology {
             sled_memory_gb: 8,
             sled_disk_gb: 100,
             router_memory_gb: 4,
+            instances: false,
+            u2_disk_gb: None,
+            vmm_reservoir_percentage: None,
+            instance_dirty_tracking: None,
             ce_external_ip: None,
         }
+    }
+}
+
+impl Topology {
+    /// The instances default exceeds the 250 GiB Nexus reserves per pool.
+    pub fn u2_disk_gb(&self) -> u64 {
+        self.u2_disk_gb.unwrap_or(if self.instances { 300 } else { 20 })
+    }
+
+    pub fn vmm_reservoir_percentage(&self) -> u8 {
+        self.vmm_reservoir_percentage.unwrap_or(if self.instances {
+            40
+        } else {
+            0
+        })
+    }
+
+    /// Whether launch asks the sleds to turn off bhyve dirty page tracking
+    /// for their instances. `host_is_linux` says whether the sleds are KVM
+    /// guests, which is where tracking is expensive.
+    pub fn turns_off_instance_dirty_tracking(
+        &self,
+        host_is_linux: bool,
+    ) -> bool {
+        self.instances
+            && !self.instance_dirty_tracking.unwrap_or(!host_is_linux)
     }
 }
 
@@ -432,7 +510,7 @@ impl Topology {
             for local in 0..self.sleds {
                 let index = rack * self.sleds + local;
                 let name = format!("g{index}");
-                let serial_number = format!("{SLED_SERIAL_PREFIX}{}", index);
+                let serial_number = sled_serial(index);
                 let part_number = SLED_PART_NUMBER.to_string();
                 out.push(SledDesc {
                     rack,
@@ -1195,6 +1273,36 @@ pub fn set(doc_text: &str, key: &str, value: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dirty_tracking_is_off_only_for_instances_on_a_linux_host() {
+        let topology = |instances, instance_dirty_tracking| Topology {
+            instances,
+            instance_dirty_tracking,
+            ..Topology::default()
+        };
+        let (linux, illumos) = (true, false);
+
+        // Unset: off on a Linux host, on elsewhere.
+        assert!(topology(true, None).turns_off_instance_dirty_tracking(linux));
+        assert!(
+            !topology(true, None).turns_off_instance_dirty_tracking(illumos)
+        );
+        // The key overrides the host default in both directions.
+        assert!(
+            !topology(true, Some(true))
+                .turns_off_instance_dirty_tracking(linux)
+        );
+        assert!(
+            topology(true, Some(false))
+                .turns_off_instance_dirty_tracking(illumos)
+        );
+        // A rack without instances is never touched.
+        assert!(
+            !topology(false, Some(false))
+                .turns_off_instance_dirty_tracking(linux)
+        );
+    }
     use indoc::{formatdoc, indoc};
 
     #[test]

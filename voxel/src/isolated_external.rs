@@ -34,6 +34,13 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use voxel_config::External;
 
+// Built everywhere but only called on a Linux host
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod linux;
+
+/// The command that runs another as root: sudo on Linux, pfexec on illumos.
+const AS_ROOT: &str = crate::util::AS_ROOT;
+
 /// Etherstub carrying the isolated segment. Distinct from the how-to-run
 /// `fake_external_stub0` name so a manually plumbed fake network can coexist.
 pub(crate) const STUB: &str = "voxel_ext_stub0";
@@ -107,15 +114,15 @@ impl DryRun {
 
 fn run(dry_run: bool, args: &[&str]) -> anyhow::Result<()> {
     if dry_run {
-        eprintln!("+ pfexec {}", args.join(" "));
+        eprintln!("+ {AS_ROOT} {}", args.join(" "));
         return Ok(());
     }
-    let st = Command::new("pfexec")
+    let st = Command::new(AS_ROOT)
         .args(args)
         .status()
-        .with_context(|| format!("spawning pfexec {}", args.join(" ")))?;
+        .with_context(|| format!("spawning {AS_ROOT} {}", args.join(" ")))?;
     if !st.success() {
-        bail!("pfexec {} failed ({st})", args.join(" "));
+        bail!("{AS_ROOT} {} failed ({st})", args.join(" "));
     }
     Ok(())
 }
@@ -137,8 +144,12 @@ fn create_addr(dry_run: bool, addrobj: &str, addr: &str) -> anyhow::Result<()> {
     )
 }
 
-/// The uplink's `dladm show-phys` state, or `None` when the link is absent.
+/// The uplink's state as the host reports it (`dladm show-phys`, or sysfs
+/// `operstate` on Linux), or `None` when the link is absent.
 fn uplink_state(link: &str) -> Option<String> {
+    if cfg!(target_os = "linux") {
+        return linux::uplink_state(link);
+    }
     probe_out("dladm", &["show-phys", "-p", "-o", "state", link])
         .map(|s| s.trim().to_string())
 }
@@ -147,6 +158,9 @@ fn uplink_state(link: &str) -> Option<String> {
 ///
 /// Returns `None` when the link is absent.
 pub(crate) fn link_mtu(link: &str) -> Option<String> {
+    if cfg!(target_os = "linux") {
+        return linux::link_mtu(link);
+    }
     probe_out(
         "dladm",
         &["show-linkprop", "-c", "-p", "mtu", "-o", "value", link],
@@ -159,6 +173,9 @@ pub(crate) fn link_mtu(link: &str) -> Option<String> {
 /// -o addrobj,addr` prints one entry per line, e.g. `igb0/dhcp:172.20.0.5/24`,
 /// or `tun0/v4:100.121.38.79->100.121.38.79` for point-to-point interfaces.
 fn host_v4_addrs() -> Vec<Ipv4Net> {
+    if cfg!(target_os = "linux") {
+        return linux::host_v4_addrs();
+    }
     let Some(out) =
         probe_out("ipadm", &["show-addr", "-p", "-o", "addrobj,addr"])
     else {
@@ -210,11 +227,13 @@ fn assert_subnet_disjoint(subnet: &str) -> anyhow::Result<()> {
 // A typo'd uplink would otherwise wire the segment to a dead link and fail
 // silently.
 fn assert_uplink_up(link: &str) -> anyhow::Result<()> {
+    let links =
+        if cfg!(target_os = "linux") { "ip link" } else { "dladm show-phys" };
     match uplink_state(link).as_deref() {
         Some("up") => Ok(()),
         state => bail!(
             "external.uplink '{link}' is '{}', not 'up'; pick an up link from \
-             `dladm show-phys` (voxel config set external.uplink <link>)",
+             `{links}` (voxel config set external.uplink <link>)",
             state.unwrap_or("absent")
         ),
     }
@@ -232,7 +251,7 @@ fn nat_rules(uplink: &str, subnet: &str) -> [String; 2] {
 fn nat_loaded(uplink: &str, subnet: &str) -> bool {
     // Match on the rule prefix only. `ipnat -l` prints the target normalized
     // (`0/32` becomes `0.0.0.0/32`), so the full rule text would never match.
-    probe_out("pfexec", &["ipnat", "-l"])
+    probe_out(crate::util::AS_ROOT, &["ipnat", "-l"])
         .is_some_and(|l| l.contains(&format!("map {uplink} {subnet}")))
 }
 
@@ -265,7 +284,7 @@ fn pipe_nat(
         );
         return Ok(());
     }
-    let mut child = Command::new("pfexec")
+    let mut child = Command::new(crate::util::AS_ROOT)
         .args(args)
         .stdin(Stdio::piped())
         .spawn()
@@ -315,6 +334,15 @@ pub(crate) fn up(x: &External, dry_run: DryRun) -> anyhow::Result<()> {
         "[voxel] external: bringing up isolated segment ({} via {uplink})",
         x.subnet
     );
+
+    if cfg!(target_os = "linux") {
+        linux::up(x, uplink, prefix, dry_run)?;
+        eprintln!(
+            "[voxel] external: up ({VNIC} = {}; nodes get static addresses from {})",
+            x.host_ip, x.ip_start
+        );
+        return Ok(());
+    }
 
     if !probe("dladm", &["show-etherstub", STUB]) {
         run(dry_run, &["dladm", "create-etherstub", "-t", STUB])?;
@@ -388,6 +416,9 @@ pub(crate) fn up(x: &External, dry_run: DryRun) -> anyhow::Result<()> {
 pub(crate) fn down(x: &External, dry_run: DryRun) -> anyhow::Result<()> {
     let dry_run = dry_run.applies();
     eprintln!("[voxel] external: taking down isolated segment");
+    if cfg!(target_os = "linux") {
+        return linux::down(dry_run);
+    }
     if probe("ipadm", &["show-addr", ADDROBJ]) {
         run(dry_run, &["ipadm", "delete-addr", ADDROBJ])?;
     }
@@ -426,6 +457,18 @@ pub(crate) fn check(x: &External) -> anyhow::Result<()> {
         println!("{} {what}", if good { "ok:     " } else { "MISSING:" });
         ok &= good;
     };
+    if cfg!(target_os = "linux") {
+        for (good, what) in linux::check(x) {
+            item(good, &what);
+        }
+        return match ok {
+            true => {
+                println!("check: PASS");
+                Ok(())
+            }
+            false => bail!("check: FAIL"),
+        };
+    }
     match x.uplink.as_deref() {
         Some(l) => {
             let up = uplink_state(l).as_deref() == Some("up");

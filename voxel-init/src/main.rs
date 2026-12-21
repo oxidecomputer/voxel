@@ -12,6 +12,7 @@
 //! only the role selected at runtime differs.
 
 mod builder;
+mod dirty_tracking;
 mod gimlet;
 mod install;
 mod router;
@@ -56,6 +57,10 @@ enum Cmd {
     /// it—the reboot/restart-safe path (no-op on gimlets / switch0).
     #[command(hide = true)]
     SwitchEnforcerSvc,
+    /// Internal: the detached watcher that turns off bhyve dirty page
+    /// tracking for the instances on a sled (spawned by `gimlet`).
+    #[command(hide = true)]
+    DirtyTrackingOff,
 }
 
 /// Which image `install` is baking. Both arms build for both guest OSes; the
@@ -95,6 +100,7 @@ fn main() {
             gimlet::switch_enforcer_svc();
             Ok(())
         }
+        Cmd::DirtyTrackingOff => dirty_tracking::watch(),
     };
     if let Err(e) = result {
         eprintln!("[voxel-init] FATAL: {e:#}");

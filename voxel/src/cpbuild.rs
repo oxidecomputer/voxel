@@ -24,8 +24,9 @@ use crate::imagebuild::{
 };
 use crate::zfs;
 
-/// sidecar-lite pinned rev. TODO repin to main once zl/multicast merges.
-const SIDECAR_LITE_REV: &str = "6f3311e8acd7e7e95c167aab61188355a93afe72";
+/// sidecar-lite pinned rev. Its p4rs must agree with the one in the propolis
+/// that runs the scrimlet, which loads the program.
+const SIDECAR_LITE_REV: &str = "50525b3f83b8fbe5152b94912769741920ed6cff";
 const SIDECAR_URL: &str = "https://buildomat.eng.oxide.computer/public/file/oxidecomputer/sidecar-lite/release";
 
 /// Build flags matching the validated recipe for building omicron on Helios.
@@ -168,9 +169,15 @@ pub(crate) async fn create(
 }
 
 pub(crate) async fn create_cp(b: CpBuild<'_>) -> Result<()> {
-    if std::env::consts::OS != "solaris" && !cfg!(target_os = "illumos") {
-        // Belt and braces: the omicron build and falcon are Helios-only.
-        eprintln!("[voxel] warning: control-plane builds are Helios-only");
+    // This build compiles omicron with the host's toolchain, and the sleds
+    // run illumos.
+    if !cfg!(target_os = "illumos") {
+        bail!(
+            "image create builds omicron on the host, which works only on an \
+             illumos host. On this host, build the image in a builder \
+             (`voxel builder up <sha>`, then `voxel builder build`) or from \
+             a TUF repo (`voxel image create --from-tuf <repo.zip>`)."
+        );
     }
     let root = build_root()?;
     let cargo_bay = fresh_cargo_bay("vbuild")?;
@@ -396,32 +403,43 @@ pub(crate) struct CpBake<'a> {
     pub dataset: &'a str,
     pub external: Option<&'a voxel_config::External>,
     /// A checkout, or a stub shaped like one: the sled schema sources and
-    /// tools/permslip_staging.
+    /// the firmware pin files.
     pub checkout: &'a Utf8Path,
     pub stamp: &'a CpStamp,
     pub propolis_binary: Option<&'a str>,
 }
 
+/// Stage the tar named by VOXEL_SLED_OVERLAY, if any, for the bake to unpack
+/// over the image root.
+fn stage_sled_overlay(cargo_bay: &Utf8Path) -> Result<()> {
+    if let Ok(overlay) = std::env::var("VOXEL_SLED_OVERLAY") {
+        eprintln!("[voxel] staging sled overlay from {overlay}");
+        std::fs::copy(&overlay, cargo_bay.join("sled-overlay.tar"))
+            .with_context(|| format!("stage {overlay} into the cargo-bay"))?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn bake_cp(b: CpBake<'_>) -> Result<()> {
     fetch_sidecar(b.root, &b.cargo_bay.join("sidecar"))?;
     stage_agent(&SLED_INIT, b.cargo_bay)?;
+    stage_sled_overlay(b.cargo_bay)?;
     // The firmware omicron pins, for `launch --emu`. Without it the image
     // still launches; an emulated fleet then needs --sp-firmware.
-    let firmware = match crate::permslip::fetch_firmware(
-        b.checkout,
-        &b.root.join(".permslip-fw"),
-    ) {
-        Ok(dir) => Some(dir),
-        Err(e) => {
-            eprintln!(
-                "[voxel] WARN: no emulated-fleet firmware for this image \
+    let firmware =
+        match crate::firmware::fetch(b.checkout, &b.root.join(".pinned-fw")) {
+            Ok(dir) => Some(dir),
+            Err(e) => {
+                eprintln!(
+                    "[voxel] WARN: no emulated-fleet firmware for this image \
                      ({e:#}); `launch --emu` will need --sp-firmware"
-            );
-            None
-        }
-    };
+                );
+                None
+            }
+        };
 
-    let network = builder_network(b.external)?;
+    let network =
+        builder_network(b.external, voxel_config::External::image_build_net)?;
     bake(BakeOpts {
         base_image: crate::imagebuild::HELIOS_BASE,
         role: "cp",
@@ -598,7 +616,8 @@ async fn create_cp_tuf(
     let dendrite = fetch_dendrite_softnpu(&root, &manifest)?;
     let scrimlets = [0usize, num_gimlets.saturating_sub(1)];
     let fleet = voxel_config::sp::SpFleet::sim(num_gimlets);
-    let mgs_config = voxel_config::mgs::switch_config(0, &fleet, &scrimlets);
+    let mgs_config =
+        voxel_config::mgs::switch_config(0, &fleet, &scrimlets, false);
     recompose_switch_zone(
         &cargo_bay.join("gz/switch.tar.gz"),
         &dendrite,
@@ -608,9 +627,11 @@ async fn create_cp_tuf(
     // --- 5. sidecar-lite + the agent ------------------------------------------
     fetch_sidecar(&root, &cargo_bay.join("sidecar"))?;
     stage_agent(&SLED_INIT, &cargo_bay)?;
+    stage_sled_overlay(&cargo_bay)?;
 
     // --- 6. bake ---------------------------------------------------------------
-    let network = builder_network(external)?;
+    let network =
+        builder_network(external, voxel_config::External::image_build_net)?;
     bake(BakeOpts {
         base_image: crate::imagebuild::HELIOS_BASE,
         role: "cp",
@@ -659,13 +680,14 @@ async fn create_cp_tuf(
 }
 
 /// Mount the phase 2 pool read-only under `mnt` and copy its /opt/oxide plus
-/// the sled-agent SMF manifest into `dest`. Runs under pfexec.
+/// the sled-agent SMF manifest into `dest`. The caller runs as root.
 pub(crate) fn stage_gz_from_phase2(
     payload: &Utf8Path,
     mnt: &Utf8Path,
     dest: &Utf8Path,
 ) -> Result<()> {
     const POOL: &str = "voxeltuf";
+    let linux = cfg!(target_os = "linux");
     std::fs::create_dir_all(dest).with_context(|| format!("mkdir {dest}"))?;
     std::fs::create_dir_all(mnt.join("ramdisk"))
         .with_context(|| format!("mkdir {mnt}/ramdisk"))?;
@@ -673,7 +695,19 @@ pub(crate) fn stage_gz_from_phase2(
     let _ = Command::new("umount").arg(mnt.join("ramdisk")).output();
     let _ = Command::new("zpool").args(["export", POOL]).output();
 
-    let dev = {
+    let dev = if linux {
+        let out = Command::new("losetup")
+            .args(["--find", "--show", "--read-only", payload.as_str()])
+            .output()
+            .context("run losetup")?;
+        if !out.status.success() {
+            bail!(
+                "losetup {payload} failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    } else {
         let out = Command::new("lofiadm")
             .args(["-a", payload.as_str()])
             .output()
@@ -695,8 +729,11 @@ pub(crate) fn stage_gz_from_phase2(
     let result = (|| -> Result<()> {
         // The pool is named rpool inside the image. Import it by id from the
         // lofi device, renamed, to keep it clear of the host's rpool.
+        // The illumos zpool searches the directory of lofi devices. The
+        // Linux zpool searches the loop device itself.
+        let search = if linux { dev.as_str() } else { "/dev/lofi" };
         let scan = Command::new("zpool")
-            .args(["import", "-d", "/dev/lofi"])
+            .args(["import", "-d", search])
             .output()
             .context("run zpool import scan")?;
         let scan = String::from_utf8_lossy(&scan.stdout).to_string();
@@ -721,7 +758,7 @@ pub(crate) fn stage_gz_from_phase2(
             Command::new("zpool").args([
                 "import",
                 "-d",
-                "/dev/lofi",
+                search,
                 "-o",
                 "readonly=on",
                 "-R",
@@ -731,9 +768,12 @@ pub(crate) fn stage_gz_from_phase2(
             ]),
             "zpool import phase 2 pool",
         )?;
+        // mount takes the filesystem type with -t on Linux and with -F on
+        // illumos.
+        let type_flag = if linux { "-t" } else { "-F" };
         run(
             Command::new("mount").args([
-                "-F",
+                type_flag,
                 "zfs",
                 &format!("{POOL}/ROOT/ramdisk"),
                 mnt.join("ramdisk").as_str(),
@@ -763,7 +803,8 @@ pub(crate) fn stage_gz_from_phase2(
     })();
     let _ = Command::new("umount").arg(mnt.join("ramdisk")).output();
     let _ = Command::new("zpool").args(["export", POOL]).output();
-    let _ = Command::new("lofiadm").args(["-d", &dev]).output();
+    let detach = if linux { "losetup" } else { "lofiadm" };
+    let _ = Command::new(detach).args(["-d", &dev]).output();
     result
 }
 
@@ -782,12 +823,14 @@ pub(crate) fn recompose_lifted_gz(gz: &Utf8Path) -> Result<()> {
     let root = build_root()?;
     let manifest = fetch_omicron_raw(&root, commit, "package-manifest.toml")?;
     let dendrite = fetch_dendrite_softnpu(&root, &manifest)?;
-    // Baked default. The switch enforcer installs the launch's config.
+    // This config is the default that is baked into the image. At launch,
+    // the switch enforcer replaces it with the launch's config.
     let n = num_gimlets();
     let mgs_config = voxel_config::mgs::switch_config(
         0,
         &voxel_config::sp::SpFleet::sim(n),
         &[0, n.saturating_sub(1)],
+        false,
     );
     recompose_switch_zone(&gz.join("switch.tar.gz"), &dendrite, &mgs_config)
 }
@@ -831,6 +874,7 @@ fn fetch_dendrite_softnpu(
     build_root: &Utf8Path,
     manifest: &Utf8Path,
 ) -> Result<Utf8PathBuf> {
+    use sha2::{Digest, Sha256};
     let text = std::fs::read_to_string(manifest)
         .with_context(|| format!("read {manifest}"))?;
     let doc: toml::Table =
@@ -863,11 +907,12 @@ fn fetch_dendrite_softnpu(
             "fetch dendrite-softnpu",
         )?;
     }
-    let out = Command::new("digest")
-        .args(["-a", "sha256", cached.as_str()])
-        .output()
-        .context("run digest -a sha256")?;
-    let got = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let mut file = std::fs::File::open(&cached)
+        .with_context(|| format!("open {cached}"))?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher)
+        .with_context(|| format!("read {cached}"))?;
+    let got = format!("{:x}", hasher.finalize());
     if got != sha256 {
         let _ = std::fs::remove_file(&cached);
         bail!("dendrite-softnpu sha256 {got} != manifest {sha256}");

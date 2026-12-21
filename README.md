@@ -31,7 +31,7 @@ curl -sSfL https://buildomat.eng.oxide.computer/public/file/oxidecomputer/voxel/
 . .voxel/env
 ```
 
-This installs `voxel`, `voxel-init`, `voxel-init-linux` and `sp-emu` in
+This installs `voxel`, `voxel-init`, `voxel-init-linux`, `sp-emu`, and `faux-mgs` in
 `./.voxel/bin` and writes `./.voxel/voxel.toml`. falcon's dataset goes on
 `fpool` if the host has one, else `rpool` (`VOXEL_POOL` overrides). Your
 `~/.config/voxel` is not touched. CI does not publish rack images. To build
@@ -64,7 +64,7 @@ out/dist/voxel-up.sh --archive out/dist/voxel.tar.gz
 ```
 
 `out/dist/` holds `voxel`, `voxel-init`, `voxel-init-linux` (static musl),
-the pinned `sp-emu`, `voxel.tar.gz` bundling all four, a `.sha256.txt` for
+the pinned `sp-emu` and `faux-mgs`, `voxel.tar.gz` bundling all five, a `.sha256.txt` for
 each, and `voxel-up.sh`. `--archive` installs a local tarball instead of
 fetching one and checks it against `<archive>.sha256.txt` when that exists.
 Copy the tarball, its digest and the script to another host to install there.
@@ -90,7 +90,9 @@ accessing, and tearing down a rack, see the
 
 1. `cargo build` builds voxel.
 2. `voxel image create` builds omicron with a pinned commit and bakes `voxel-cp-<HASH>`
-   (30-45 min).
+   (30-45 min). This compiles omicron on the host and works only on an
+   illumos host. On a Linux host, use `voxel builder up <sha>` and
+   `voxel builder build`, or `voxel image create --from-tuf <repo.zip>`.
 3. `voxel image create-frr proto` bakes `voxel-frr-proto` (omicron-independent;
    build once, reuse for any commit). It stages the static Linux `voxel-init`,
    which CI publishes as `voxel-init-linux` next to `voxel`. From a checkout,

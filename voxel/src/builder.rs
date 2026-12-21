@@ -347,7 +347,10 @@ impl Builder {
 
         let bay = imagebuild::fresh_dir(self.cargo_bay())?;
         stage_agent(&SLED_INIT, &bay)?;
-        let network = builder_network(Some(&self.cfg.external))?;
+        let network = builder_network(
+            Some(&self.cfg.external),
+            voxel_config::External::builder_net,
+        )?;
         imagebuild::stage_builder_net(&bay, network.static_address.as_deref())?;
         std::fs::write(bay.join("builder-image"), format!("{image}\n"))
             .context("stage builder-image")?;
@@ -668,22 +671,9 @@ impl Builder {
             ("sled-agent/src", "config.rs"),
             ("sled-hardware/src", "lib.rs"),
             ("tools", "permslip_staging"),
+            ("tools/brussels", "hubris-sp.sigstore.json"),
         ] {
             pull(&ip, &[&format!("{rel}/{file}")], &stub.join(rel), &[])?;
-        }
-        // The SP release pin, from omicron#10760 onwards. Older checkouts
-        // have none and take their SP images from permslip_staging.
-        let sp_release = crate::permslip::SP_RELEASE_FILE;
-        if net::ssh_capture(&ip, &format!("test -f {GUEST_SRC}/{sp_release}"))
-            .is_some()
-        {
-            let rel = Utf8Path::new(sp_release);
-            pull(
-                &ip,
-                &[sp_release],
-                &stub.join(rel.parent().expect("SP_RELEASE_FILE has a dir")),
-                &[],
-            )?;
         }
         crate::image::render_smf(&stub, cpbuild::num_gimlets())?;
         push(&stub.join("smf"), &ip, &format!("{GUEST_SRC}/smf"))?;

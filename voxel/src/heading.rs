@@ -111,14 +111,20 @@ pub(crate) async fn run(o: Opts<'_>) -> Result<()> {
         );
     }
     if !o.engage {
-        println!("`pfexec voxel heading {rev} engage` to make it so");
+        println!(
+            "`{} voxel heading {rev} engage` to make it so",
+            crate::util::AS_ROOT
+        );
         return Ok(());
     }
     // Every step creates datasets, vnics or VMs. Fail now, not after the
     // downloads.
     // SAFETY: geteuid(2) has no preconditions and does not dereference memory.
     if unsafe { libc::geteuid() } != 0 {
-        bail!("engage needs root: `pfexec voxel heading {rev} engage`");
+        bail!(
+            "engage needs root: `{} voxel heading {rev} engage`",
+            crate::util::AS_ROOT
+        );
     }
 
     // Image builds cd into image-build/; everything after them expects the

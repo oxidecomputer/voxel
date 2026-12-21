@@ -251,6 +251,12 @@ SHA is the safest choice because Voxel also uses the value to name the build
 checkout and image. The process takes 30-45 minutes depending on your
 hardware and network.
 
+NOTE: This command compiles Omicron with the host's toolchain, and it works
+only on a Helios host. On a Linux host it exits with an error before it
+changes anything. To build from source there, use a builder as described in
+<<Builder Image>>: `voxel builder up <sha>`, then `voxel builder build`.
+`voxel image create --from-tuf` works on both hosts.
+
 NOTE: A pin must still be available from the public Omicron repository for a
 fresh source build. If it has been removed from the advertised history, use
 matching release artifacts as described below or contact Oxide for a supported
@@ -323,6 +329,9 @@ pfexec voxel image create --src /path/to/omicron
 
 This skips the clone and checkout steps and builds your working-tree edits
 as-is, which is useful for testing control-plane changes on a running rack.
+This is also a host build, and it works only on a Helios host. On a Linux
+host, push the checkout into a builder with `voxel builder sync
+/path/to/omicron` and build it with `voxel builder build --label <label>`.
 
 === Router Image
 

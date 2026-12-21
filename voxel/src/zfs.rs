@@ -55,7 +55,7 @@ impl Snapshot {
 
 /// `pfexec zfs <args>`, failing with zfs's own stderr.
 fn zfs(args: &[&str]) -> Result<()> {
-    let out = Command::new("pfexec")
+    let out = Command::new(crate::util::AS_ROOT)
         .arg("zfs")
         .args(args)
         .output()
@@ -68,6 +68,16 @@ fn zfs(args: &[&str]) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Device node of a zvol or snapshot. illumos has a raw (`rdsk`) and a block
+/// (`dsk`) node per volume and Linux has one.
+pub(crate) fn zvol_dev(kind: &str, name: &str) -> String {
+    if cfg!(target_os = "linux") {
+        format!("/dev/zvol/{name}")
+    } else {
+        format!("/dev/zvol/{kind}/{name}")
+    }
 }
 
 /// Whether a dataset or snapshot is present.
@@ -239,12 +249,12 @@ pub(crate) fn children_by_snapshot_age(
 /// Stream a snapshot into a new dataset with a full send. The result carries
 /// no dependency on the base it was cloned from.
 pub(crate) fn send_recv(from: &Snapshot, to: &Dataset) -> Result<()> {
-    let send = Command::new("pfexec")
+    let send = Command::new(crate::util::AS_ROOT)
         .args(["zfs", "send", from.as_str()])
         .stdout(std::process::Stdio::piped())
         .spawn()
         .context("spawn zfs send")?;
-    let recv = Command::new("pfexec")
+    let recv = Command::new(crate::util::AS_ROOT)
         .args(["zfs", "recv", to.as_str()])
         .stdin(send.stdout.ok_or_else(|| anyhow::anyhow!("zfs send stdout"))?)
         .status()

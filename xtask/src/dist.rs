@@ -4,8 +4,9 @@
 //!
 //! - `voxel`, `voxel-init`: native illumos release builds
 //! - `voxel-init-linux`: the router image's agent, a static musl build
-//! - `sp-emu`: the build pins.toml pins, verified against its published digest
-//! - `voxel.tar.gz`: those four, unprefixed, for a one-step install
+//! - `sp-emu`, `faux-mgs`: the builds pins.toml pins, each verified against
+//!   its published digest
+//! - `voxel.tar.gz`: those five, unprefixed, for a one-step install
 //!
 //! and `voxel-up.sh`, the installer for this commit. CI runs this command
 //! and publishes the directory as is.
@@ -16,7 +17,8 @@ use sha2::{Digest, Sha256};
 use std::process::Command;
 
 /// The binaries in the archive, in archive order.
-const BINS: &[&str] = &["voxel", "voxel-init", "voxel-init-linux", "sp-emu"];
+const BINS: &[&str] =
+    &["voxel", "voxel-init", "voxel-init-linux", "sp-emu", "faux-mgs"];
 
 const MUSL: &str = "x86_64-unknown-linux-musl";
 
@@ -75,8 +77,10 @@ pub fn dist(out_dir: &Utf8Path, rev: Option<&str>) -> Result<()> {
         &out.join("voxel-init-linux"),
     )?;
 
-    step("sp-emu");
-    fetch_sp_emu(root, &out)?;
+    for name in ["sp-emu", "faux-mgs"] {
+        step(name);
+        fetch_pinned(root, name, &out)?;
+    }
 
     step("digests");
     for name in BINS {
@@ -160,25 +164,35 @@ pub fn make_executable(p: &Utf8Path) -> Result<()> {
         .with_context(|| format!("chmod {p}"))
 }
 
-/// Download the sp-emu build pins.toml names and check it against the digest
-/// its own CI published.
-fn fetch_sp_emu(root: &Utf8Path, out: &Utf8Path) -> Result<()> {
+/// Download the illumos build of `name` that pins.toml names into `out`, and
+/// check it against the digest its own CI published. A pin whose artifact
+/// name ends in `.gz` is published gzipped. Its digest is of the gzipped
+/// file, and it is unpacked after the check.
+fn fetch_pinned(root: &Utf8Path, name: &str, out: &Utf8Path) -> Result<()> {
     let text = std::fs::read_to_string(root.join("pins.toml"))
         .context("read pins.toml")?;
     let pins: toml::Table = text.parse().context("parse pins.toml")?;
-    let field = |key: &str| -> Result<String> {
-        pins.get("sp-emu")
-            .and_then(|t| t.get(key))
+    let pin =
+        pins.get(name).with_context(|| format!("pins.toml has no [{name}]"))?;
+    let field = |key: &str| -> Result<&str> {
+        pin.get(key)
             .and_then(|v| v.as_str())
-            .map(str::to_string)
-            .with_context(|| format!("pins.toml [sp-emu] has no {key}"))
+            .with_context(|| format!("pins.toml [{name}] has no {key}"))
     };
-    let (repo, series, rev, artifact) =
-        (field("repo")?, field("series")?, field("rev")?, field("artifact")?);
+    let (repo, rev, artifact) =
+        (field("repo")?, field("rev")?, field("artifact")?);
+    // `series` has one entry per host OS that has a build.
+    let series = pin
+        .get("series")
+        .and_then(|s| s.get("illumos"))
+        .and_then(|v| v.as_str())
+        .with_context(|| {
+            format!("pins.toml [{name}] has no series for illumos")
+        })?;
     let url = format!("{BUILDOMAT_URL}/{repo}/{series}/{rev}/{artifact}");
 
-    let part = out.join("sp-emu.part");
-    let want_file = out.join("sp-emu.upstream.sha256.txt");
+    let part = out.join(format!("{name}.part"));
+    let want_file = out.join(format!("{name}.upstream.sha256.txt"));
     curl(&url, &part)?;
     curl(&format!("{url}.sha256.txt"), &want_file)?;
     let want = std::fs::read_to_string(&want_file)?;
@@ -187,10 +201,25 @@ fn fetch_sp_emu(root: &Utf8Path, out: &Utf8Path) -> Result<()> {
     let got = sha256(&part)?;
     if got != want {
         let _ = std::fs::remove_file(&part);
-        bail!("sp-emu {rev}: sha256 {got} != published {want}");
+        bail!("{name} {rev}: sha256 {got} != published {want}");
     }
-    std::fs::rename(&part, out.join("sp-emu")).context("rename sp-emu")?;
-    make_executable(&out.join("sp-emu"))
+    let dst = out.join(name);
+    if artifact.ends_with(".gz") {
+        gunzip(&part, &dst)?;
+        std::fs::remove_file(&part)
+            .with_context(|| format!("remove {part}"))?;
+    } else {
+        std::fs::rename(&part, &dst)
+            .with_context(|| format!("rename {part} to {dst}"))?;
+    }
+    make_executable(&dst)
+}
+
+fn gunzip(src: &Utf8Path, dst: &Utf8Path) -> Result<()> {
+    let file =
+        std::fs::File::create(dst).with_context(|| format!("create {dst}"))?;
+    run(Command::new("gzip").arg("-dc").arg(src).stdout(file))
+        .with_context(|| format!("unpack {src}"))
 }
 
 fn curl(url: &str, dst: &Utf8Path) -> Result<()> {

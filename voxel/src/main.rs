@@ -30,6 +30,7 @@ mod commtest;
 mod config_cmd;
 mod cpbuild;
 mod disks;
+mod firmware;
 mod heading;
 mod image;
 mod imagebuild;
@@ -46,6 +47,7 @@ mod rss;
 mod rss_request;
 mod sp_cmd;
 mod sp_host;
+mod sp_release;
 mod ssh_keys;
 mod topo;
 mod tufrepo;
@@ -106,12 +108,15 @@ enum Cmd {
         /// commission API. sp-sim only.
         #[arg(long, conflicts_with = "emu")]
         init_rss: bool,
-        /// Run the emulated fleet on the firmware in DIR instead of the
-        /// image's own: sp-gimlet-c.zip, sp-sidecar-c.zip, rot-a.zip and
-        /// bootleby.zip, laid out as `image create --from-tuf` extracts them.
+        /// Run the emulated fleet on the firmware in DIR in place of the
+        /// image's firmware. DIR holds sp-gimlet-c.zip, sp-sidecar-c.zip,
+        /// rot-a.zip, rot-b.zip, and bootleby.zip, named as `image create
+        /// --from-tuf` names them. If DIR has no rot-b.zip, the RoT's slot B
+        /// is left erased.
         ///
-        /// For trying a hubris build before it ships. The rack then reports a
-        /// release it is not running, so say so wherever that is claimed.
+        /// Use this to try a hubris build before it is released. The rack
+        /// still reports the image's release while the fleet runs other
+        /// firmware, so mention that wherever the release is quoted.
         #[arg(long, value_name = "DIR", value_parser = abs_path)]
         sp_firmware: Option<Utf8PathBuf>,
     },
@@ -237,7 +242,7 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum HeadingCmd {
-    /// Make it so. Needs root (`pfexec`).
+    /// Make it so. Needs root.
     Engage {
         /// Discard uncommitted changes in the builder's omicron checkout.
         #[arg(long)]
@@ -345,6 +350,10 @@ enum ImageCmd {
     ///
     /// `--src <path>` instead builds an existing omicron checkout/worktree AS-IS
     /// (the dev loop: your working-tree edits, warm target).
+    ///
+    /// Both forms compile omicron on the host and work only on an illumos
+    /// host. `--from-tuf` works on any host. On a Linux host, build from
+    /// source with `voxel builder`.
     Create {
         /// omicron git commit (or tag) to build and pin the image to (default:
         /// the omicron rev voxel itself is pinned to, or the rev a `--from-tuf`
@@ -757,6 +766,15 @@ fn find_omicron_checkout(build_root: &str, commit: &str) -> String {
     if candidates.len() == 1 { candidates.pop().unwrap() } else { exact }
 }
 
+/// The `libsidecar_lite.so` next to the voxel binary, if there is one. The
+/// Linux release bundle puts the two files in the same directory.
+fn bundled_softnpu_program() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let program =
+        Utf8PathBuf::try_from(exe.parent()?.join("libsidecar_lite.so")).ok()?;
+    program.is_file().then(|| program.into_string())
+}
+
 fn resolve_falcon_env(cli: &Cli, cfg: Option<&VoxelConfig>) {
     let dataset = cli
         .dataset
@@ -768,6 +786,18 @@ fn resolve_falcon_env(cli: &Cli, cfg: Option<&VoxelConfig>) {
         // still single-threaded. No concurrent getenv can race the write.
         unsafe {
             std::env::set_var("FALCON_DATASET", d);
+        }
+    }
+    if cfg!(target_os = "linux") {
+        let program = cfg
+            .and_then(|c| c.falcon.softnpu_program.clone())
+            .or_else(|| std::env::var(rack::SOFTNPU_PROGRAM_ENV).ok())
+            .or_else(bundled_softnpu_program);
+        if let Some(p) = program {
+            // SAFETY: same single-threaded argument as FALCON_DATASET above.
+            unsafe {
+                std::env::set_var(rack::SOFTNPU_PROGRAM_ENV, p);
+            }
         }
     }
     // Resolve the build root first (cli > config > env); the omicron source

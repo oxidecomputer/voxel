@@ -1,15 +1,18 @@
 # Prebuilt binaries voxel fetches from buildomat when the matching [sp]
 # override is unset. Each rev is a validated pairing with this voxel commit;
 # bump deliberately. Embedded into the voxel binary at build time.
+#
+# `series` names the buildomat series which has the build for each host OS.
+# A pin with no build for a host OS has no entry for it.
 
 [sp-emu]
 repo = "sp-emu"
-series = "illumos"
-rev = "f1404d799bb1583b7ca54efac08da0dbfed1ff8d"
+series = { illumos = "illumos", linux = "linux" }
+rev = "27b41e694567c94a695cb3873a64dba3211fa231"
 artifact = "sp-emu"
 
 [faux-mgs]
 repo = "management-gateway-service"
-series = "bins"
+series = { illumos = "bins" }
 rev = "da0ac17b9d465db5b1f7a2597d068ae091a89b22"
 artifact = "faux-mgs.gz"

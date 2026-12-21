@@ -65,6 +65,7 @@ pub fn bring_up() -> Result<()> {
     inject_runtime_configs()?;
     unplumb_softnpu_source();
     maybe_start_switch_enforcer()?;
+    crate::dirty_tracking::maybe_start()?;
 
     if tuf {
         activate_native();
@@ -782,7 +783,16 @@ fn setup_virtual_hardware() {
     let softnpu = [("SOFTNPU_MODE", "propolis")];
     run_env("./xtask", &["virtual-hardware", "destroy"], &softnpu);
     wipe_vdevs();
-    if !run_env("./xtask", &["virtual-hardware", "create"], &softnpu) {
+    // Staged size of each sparse pool vdev file, GiB
+    let vdev_size = fs::read_to_string(format!("{CARGO_BAY}/vdev-size-gb"))
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|gb| (gb << 30).to_string());
+    let mut args = vec!["virtual-hardware", "create"];
+    if let Some(size) = &vdev_size {
+        args.extend(["--vdev-size", size]);
+    }
+    if !run_env("./xtask", &args, &softnpu) {
         warn("virtual-hardware create failed");
     }
 }

@@ -6,6 +6,10 @@
 
 use camino::Utf8PathBuf;
 
+/// The command that runs another as root: sudo on Linux, pfexec on illumos.
+pub(crate) const AS_ROOT: &str =
+    if cfg!(target_os = "linux") { "sudo" } else { "pfexec" };
+
 /// Single-quote a string for safe interpolation into a shell command: wrap in
 /// `'...'` with any embedded single quote escaped as `'\''`. Path callers pass
 /// `&p.to_string()`.

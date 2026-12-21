@@ -79,13 +79,44 @@ pub(crate) async fn cmd_route(
     Ok(())
 }
 
-/// Physical RAM in GiB from prtconf -m, which reports MB.
+/// Physical RAM in GiB from prtconf -m, which reports MB. Linux reports kB in
+/// /proc/meminfo.
 fn physical_ram_gb() -> Option<u64> {
+    if cfg!(target_os = "linux") {
+        return std::fs::read_to_string("/proc/meminfo")
+            .ok()?
+            .lines()
+            .find_map(|l| l.strip_prefix("MemTotal:"))?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()
+            .map(|kb| kb >> 20);
+    }
     probe_out("prtconf", &["-m"])?
         .trim()
         .parse::<u64>()
         .ok()
         .map(|mb| mb / 1024)
+}
+
+/// Refuse topology.instances unless the host has nested KVM enabled.
+fn nesting_preflight(cfg: &VoxelConfig) -> anyhow::Result<()> {
+    if !cfg.topology.instances {
+        return Ok(());
+    }
+    // 1 or Y, depending on the vendor module
+    let nested = ["kvm_amd", "kvm_intel"].iter().any(|m| {
+        std::fs::read_to_string(format!("/sys/module/{m}/parameters/nested"))
+            .is_ok_and(|v| matches!(v.trim(), "1" | "Y"))
+    });
+    if !nested {
+        bail!(
+            "topology.instances requires nested KVM on the host (the nested \
+             parameter of kvm_amd or kvm_intel)"
+        );
+    }
+    Ok(())
 }
 
 /// Refuse a launch whose guest RAM plus kernel and ARC headroom exceeds physical
@@ -115,7 +146,15 @@ fn memory_preflight(cfg: &VoxelConfig) -> anyhow::Result<()> {
 }
 
 /// The host's default-route interface, None without a default route.
-fn default_route_iface() -> Option<String> {
+pub(crate) fn default_route_iface() -> Option<String> {
+    if cfg!(target_os = "linux") {
+        // `default via 10.0.0.1 dev eth0 proto dhcp ...`
+        return probe_out("ip", &["-4", "-o", "route", "show", "default"])?
+            .split_whitespace()
+            .skip_while(|t| *t != "dev")
+            .nth(1)
+            .map(str::to_string);
+    }
     probe_out(crate::net::ROUTE, &["-n", "get", "default"])?
         .lines()
         .find_map(|l| l.trim().strip_prefix("interface:"))
@@ -141,6 +180,24 @@ fn lan_mtu_preflight() -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+/// The variable that names the P4 program propolis loads for a SoftNPU switch
+/// on a Linux host. Before any command runs, `resolve_falcon_env` sets it
+/// from the `softnpu_program` config key or from the release bundle.
+pub(crate) const SOFTNPU_PROGRAM_ENV: &str = "PROPOLIS_SOFTNPU_P4_PROGRAM";
+
+/// Check that a Linux host has a P4 program for the scrimlets' switches.
+/// Without one, propolis refuses to create a scrimlet's switch device.
+fn ensure_softnpu_program() -> anyhow::Result<()> {
+    const HOW: &str = "set [falcon].softnpu_program or \
+                       $PROPOLIS_SOFTNPU_P4_PROGRAM to a libsidecar_lite.so \
+                       built for Linux, or put one next to the voxel binary";
+    match std::env::var(SOFTNPU_PROGRAM_ENV) {
+        Ok(p) if Utf8Path::new(&p).is_file() => Ok(()),
+        Ok(p) => bail!("the SoftNPU P4 program {p} is not a file; {HOW}"),
+        Err(_) => bail!("no SoftNPU P4 program; {HOW}"),
+    }
 }
 
 /// The topology's sleds as (name, node), optionally only one rack's.
@@ -219,6 +276,9 @@ pub(crate) async fn cmd_launch(
     let cp = cfg.image.cp_image();
     image::ensure_image(&cp)?;
     image::ensure_image(&cfg.image.frr_image())?;
+    if cfg!(target_os = "linux") {
+        ensure_softnpu_program()?;
+    }
     // A --from-tuf image bakes no sp-sim.
     if !opts.emu && is_tuf_image(&cp) {
         if !opts.init_rss {
@@ -233,6 +293,7 @@ pub(crate) async fn cmd_launch(
         );
     }
     memory_preflight(cfg)?;
+    nesting_preflight(cfg)?;
     // Nodes are staged with static addresses on the isolated segment, so it
     // must exist before any node boots.
     if cfg.external.isolated() {
@@ -264,8 +325,13 @@ pub(crate) async fn cmd_launch(
         }
         // Create the zvols on each loop iteration, since teardown's zfs destroy
         // -r of the topo dataset removes them.
-        disks::create_zvols(&image::falcon_dataset(), name, &sleds)
-            .context("creating sled disks")?;
+        disks::create_zvols(
+            &image::falcon_dataset(),
+            name,
+            &sleds,
+            cfg.topology.u2_disk_gb(),
+        )
+        .context("creating sled disks")?;
         let mut topo = build_topo(cfg, name)?;
         match topo.runner.launch().await {
             Ok(()) => break topo,
@@ -400,19 +466,31 @@ fn reap_orphan_propolis(name: &str, log: &Logger) -> usize {
             }
         }
     }
-    // pgrep exits non-zero with no matches.
-    let Some(pids) = probe_out("pgrep", &["-f", "propolis-server"]) else {
+    // pgrep exits non-zero with no matches. On Linux the sudo which started
+    // a propolis has its name among its arguments and runs in the workdir
+    // too, so match there on the name of the process alone.
+    let by = if cfg!(target_os = "linux") { "-x" } else { "-f" };
+    let Some(pids) = probe_out("pgrep", &[by, "propolis-server"]) else {
         return 0;
     };
-    // Orphans are identified by this deployment's VNIC paths in their open files.
+    // An orphan on illumos has this deployment's VNIC paths among its open
+    // files. On Linux it runs in this workdir, where falcon and voxel start
+    // every propolis.
     let needle = format!("/dev/net/{name}_");
+    let workdir = std::env::current_dir().ok();
     let mut reaped = 0;
     for pid in pids.lines().filter_map(|l| l.trim().parse::<i32>().ok()) {
         if tracked.contains(&pid) {
             continue;
         }
-        let holds_ours = probe_out("pfiles", &[&pid.to_string()])
-            .is_some_and(|pf| pf.contains(&needle));
+        let holds_ours = if cfg!(target_os = "linux") {
+            workdir.is_some()
+                && std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+                    == workdir
+        } else {
+            probe_out("pfiles", &[&pid.to_string()])
+                .is_some_and(|pf| pf.contains(&needle))
+        };
         if holds_ours {
             warn!(
                 log,

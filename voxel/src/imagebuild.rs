@@ -57,19 +57,21 @@ pub(crate) struct BuilderNetwork {
 }
 
 /// Host side of an image build's network. Isolated mode runs no DHCP: the
-/// segment comes up here and the builder gets a static `host_ip - 1`.
+/// segment comes up here and the builder gets the static address `address`
+/// derives from the segment.
 pub(crate) fn builder_network(
     external: Option<&voxel_config::External>,
+    address: fn(&voxel_config::External) -> Option<String>,
 ) -> Result<BuilderNetwork> {
     let Some(x) = external.filter(|x| x.isolated()) else {
         return Ok(BuilderNetwork::default());
     };
     isolated_external::up(x, isolated_external::DryRun::No)
         .context("bringing up the isolated external segment for the builder")?;
-    let address = x.builder_net().with_context(|| {
+    let address = address(x).with_context(|| {
         format!(
             "cannot derive a usable isolated builder address below host_ip '{}' within \
-             subnet '{}'; choose a host_ip at least two addresses above the subnet network",
+             subnet '{}'; choose a host_ip at least three addresses above the subnet network",
             x.host_ip, x.subnet
         )
     })?;
@@ -275,7 +277,8 @@ pub(crate) async fn create_frr(
     external: Option<&voxel_config::External>,
     propolis_binary: Option<&str>,
 ) -> Result<()> {
-    let network = builder_network(external)?;
+    let network =
+        builder_network(external, voxel_config::External::image_build_net)?;
     let image_name = format!("voxel-frr-{version}");
     let cargo_bay = fresh_cargo_bay("vbuild-frr")?;
     stage_agent(&ROUTER_INIT, &cargo_bay)?;
@@ -306,7 +309,8 @@ pub(crate) async fn create_builder(
     omicron_rev: &str,
     propolis_binary: Option<&str>,
 ) -> Result<()> {
-    let network = builder_network(external)?;
+    let network =
+        builder_network(external, voxel_config::External::image_build_net)?;
     let image_name = format!("voxel-builder-{version}");
     let cargo_bay = fresh_cargo_bay("vbuild-builder")?;
     stage_agent(&SLED_INIT, &cargo_bay)?;
@@ -335,7 +339,10 @@ pub(crate) async fn create_builder(
 pub(crate) fn fresh_dir(dir: Utf8PathBuf) -> Result<Utf8PathBuf> {
     if dir.exists() {
         std::fs::remove_dir_all(&dir).with_context(|| {
-            format!("clear {dir} (owned by another user? remove it with pfexec rm -rf)")
+            format!(
+                "clear {dir} (owned by another user? remove it with {} rm -rf)",
+                crate::util::AS_ROOT
+            )
         })?;
     }
     std::fs::create_dir_all(&dir).with_context(|| format!("mkdir {dir}"))?;
@@ -484,13 +491,16 @@ fn clear_stale_builder(dataset: &str, workspace: &Utf8Path) -> Result<bool> {
     let topo = Dataset::new(format!("{dataset}/topo/{DEPLOY}"))?;
     let vnic = format!("{DEPLOY}_{NODE}_vn_vnic0");
     let orphans = workspace_propolis(workspace);
-    let have_vnic = Command::new("dladm")
-        .args(["show-vnic", &vnic])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+    // On a Linux host falcon gives the link another name, and it deletes a
+    // leftover link of that name before it creates the builder's.
+    let have_vnic = cfg!(target_os = "illumos")
+        && Command::new("dladm")
+            .args(["show-vnic", &vnic])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
     let have_pidfile = read_pidfile(falcon_dir(), NODE).is_some();
     if orphans.is_empty() && !have_vnic && !have_pidfile && !zfs::exists(&topo)
     {
@@ -501,7 +511,9 @@ fn clear_stale_builder(dataset: &str, workspace: &Utf8Path) -> Result<bool> {
     hyperstop(falcon_dir(), NODE);
     for pid in &orphans {
         eprintln!("[voxel] killing orphaned builder propolis (pid {pid})");
-        let _ = Command::new("pfexec").args(["kill", "-9", pid]).status();
+        let _ = Command::new(crate::util::AS_ROOT)
+            .args(["kill", "-9", pid])
+            .status();
     }
     // The zvol stays busy until the killed propolis is gone.
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -511,7 +523,7 @@ fn clear_stale_builder(dataset: &str, workspace: &Utf8Path) -> Result<bool> {
         std::thread::sleep(Duration::from_millis(250));
     }
     if have_vnic {
-        let _ = Command::new("pfexec")
+        let _ = Command::new(crate::util::AS_ROOT)
             .args(["dladm", "delete-vnic", &vnic])
             .status();
     }
@@ -541,7 +553,12 @@ fn workspace_propolis(workspace: &Utf8Path) -> Vec<String> {
         .map(str::trim)
         .filter(|pid| !pid.is_empty())
         .filter(|pid| {
-            let cwd = std::fs::read_link(format!("/proc/{pid}/path/cwd")).ok();
+            let link = if cfg!(target_os = "linux") {
+                format!("/proc/{pid}/cwd")
+            } else {
+                format!("/proc/{pid}/path/cwd")
+            };
+            let cwd = std::fs::read_link(link).ok();
             cwd.is_some() && cwd.as_deref() == want.as_deref()
         })
         .map(str::to_string)
@@ -622,7 +639,7 @@ pub(crate) fn propolis_alive(dir: &Utf8Path, name: &str) -> bool {
         return false;
     };
     // Signal 0 tests for existence without delivering anything.
-    Command::new("pfexec")
+    Command::new(crate::util::AS_ROOT)
         .args(["kill", "-0", &pid])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -636,19 +653,23 @@ pub(crate) fn propolis_alive(dir: &Utf8Path, name: &str) -> bool {
 pub(crate) fn hyperstop(dir: &Utf8Path, name: &str) {
     let pidfile = dir.join(format!("{name}.pid"));
     if let Some(pid) = read_pidfile(dir, name) {
-        let _ = Command::new("pfexec")
+        let _ = Command::new(crate::util::AS_ROOT)
             .args(["kill", "-9", &pid])
             .stderr(std::process::Stdio::null())
             .status();
     }
     let _ = std::fs::remove_file(&pidfile);
+    // A KVM machine is gone once its process is.
+    if cfg!(target_os = "linux") {
+        return;
+    }
     // The clean halt above usually already tore the VM down, so bhyvectl's
     // "could not be opened" is the normal case, not an error worth printing.
     if let Ok(uuid) = std::fs::read_to_string(dir.join(format!("{name}.uuid")))
     {
         let uuid = uuid.trim();
         if !uuid.is_empty() {
-            let _ = Command::new("pfexec")
+            let _ = Command::new(crate::util::AS_ROOT)
                 .args(["bhyvectl", "--destroy", &format!("--vm={uuid}")])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -661,7 +682,7 @@ pub(crate) fn hyperstop(dir: &Utf8Path, name: &str) {
 /// into a staging dataset, renamed over the target only after it succeeds.
 fn capture(dataset: &str, image_name: &str) -> Result<()> {
     let node = Dataset::new(format!("{dataset}/topo/{DEPLOY}/{NODE}"))?;
-    let zvol = format!("/dev/zvol/rdsk/{}", node.as_str());
+    let zvol = zfs::zvol_dev("rdsk", node.as_str());
     if !Utf8Path::new(&zvol).exists() {
         bail!("node zvol not found at {zvol}");
     }
