@@ -17,8 +17,9 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Build the release archive CI publishes: voxel, voxel-init,
-    /// voxel-init-linux and the pinned sp-emu, each with a .sha256.txt, plus
-    /// voxel.tar.gz bundling all four and a voxel-up.sh installer.
+    /// voxel-init-linux, and the pinned sp-emu and faux-mgs, each with a
+    /// .sha256.txt, plus voxel.tar.gz bundling all five and a voxel-up.sh
+    /// installer.
     ///
     /// Runs on a Helios host; the native binaries are illumos builds.
     Dist {

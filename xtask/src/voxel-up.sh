@@ -18,7 +18,7 @@
 #                   exists, else rpool)
 #
 # Everything lands in ./.voxel:
-#   .voxel/bin/       voxel, voxel-init, voxel-init-linux, sp-emu
+#   .voxel/bin/       voxel, voxel-init, voxel-init-linux, sp-emu, faux-mgs
 #   .voxel/voxel.toml config: dataset, workdir, build root, sp-emu
 #   .voxel/env        source it to put voxel on PATH and select the config
 #
@@ -130,12 +130,12 @@ voxel_up() {
 	fi
 
 	(cd "$tmp" && gzip -dc voxel.tar.gz | tar xf -)
-	for f in voxel voxel-init voxel-init-linux sp-emu; do
+	for f in voxel voxel-init voxel-init-linux sp-emu faux-mgs; do
 		[ -f "$tmp/$f" ] || die "voxel.tar.gz has no $f"
 		chmod 755 "$tmp/$f"
 		mv -f "$tmp/$f" "$bin/$f"
 	done
-	say "installed voxel, voxel-init, voxel-init-linux, sp-emu in $bin"
+	say "installed voxel, voxel-init, voxel-init-linux, sp-emu, faux-mgs in $bin"
 
 	# A config of its own, so this install never edits ~/.config/voxel.
 	# falcon state, image builds and the omicron build root all stay under
