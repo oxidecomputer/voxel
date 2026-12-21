@@ -72,10 +72,6 @@ pub(crate) async fn create(
         if src.is_some() {
             bail!("--from-tuf and --src are mutually exclusive");
         }
-        // Refuse before the repo is unpacked.
-        if cfg!(target_os = "linux") {
-            bail!("--from-tuf: {NO_PHASE2_ON_LINUX}");
-        }
         let t = crate::tufrepo::TufRepoSource::load(repo)?;
         eprintln!(
             "[voxel] TUF source {}: system version {}, omicron {}",
@@ -614,7 +610,8 @@ async fn create_cp_tuf(
     let dendrite = fetch_dendrite_softnpu(&root, &manifest)?;
     let scrimlets = [0usize, num_gimlets.saturating_sub(1)];
     let fleet = voxel_config::sp::SpFleet::sim(num_gimlets);
-    let mgs_config = voxel_config::mgs::switch_config(0, &fleet, &scrimlets);
+    let mgs_config =
+        voxel_config::mgs::switch_config(0, &fleet, &scrimlets, false);
     recompose_switch_zone(
         &cargo_bay.join("gz/switch.tar.gz"),
         &dendrite,
@@ -676,23 +673,15 @@ async fn create_cp_tuf(
     Ok(())
 }
 
-// TODO: read the phase 2 image on Linux, with losetup in place of lofiadm,
-// so that --from-tuf and the staging of a sled's host OS from an M.2 slot
-// work there. The Linux ZFS must be able to import the pool read-only.
-const NO_PHASE2_ON_LINUX: &str = "a host phase 2 image is read through \
-    lofiadm, which a Linux host does not have";
-
 /// Mount the phase 2 pool read-only under `mnt` and copy its /opt/oxide plus
-/// the sled-agent SMF manifest into `dest`. Runs under pfexec.
+/// the sled-agent SMF manifest into `dest`. The caller runs as root.
 pub(crate) fn stage_gz_from_phase2(
     payload: &Utf8Path,
     mnt: &Utf8Path,
     dest: &Utf8Path,
 ) -> Result<()> {
     const POOL: &str = "voxeltuf";
-    if cfg!(target_os = "linux") {
-        bail!("{payload}: {NO_PHASE2_ON_LINUX}");
-    }
+    let linux = cfg!(target_os = "linux");
     std::fs::create_dir_all(dest).with_context(|| format!("mkdir {dest}"))?;
     std::fs::create_dir_all(mnt.join("ramdisk"))
         .with_context(|| format!("mkdir {mnt}/ramdisk"))?;
@@ -700,7 +689,19 @@ pub(crate) fn stage_gz_from_phase2(
     let _ = Command::new("umount").arg(mnt.join("ramdisk")).output();
     let _ = Command::new("zpool").args(["export", POOL]).output();
 
-    let dev = {
+    let dev = if linux {
+        let out = Command::new("losetup")
+            .args(["--find", "--show", "--read-only", payload.as_str()])
+            .output()
+            .context("run losetup")?;
+        if !out.status.success() {
+            bail!(
+                "losetup {payload} failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    } else {
         let out = Command::new("lofiadm")
             .args(["-a", payload.as_str()])
             .output()
@@ -722,8 +723,11 @@ pub(crate) fn stage_gz_from_phase2(
     let result = (|| -> Result<()> {
         // The pool is named rpool inside the image. Import it by id from the
         // lofi device, renamed, to keep it clear of the host's rpool.
+        // The illumos zpool searches the directory of lofi devices. The
+        // Linux zpool searches the loop device itself.
+        let search = if linux { dev.as_str() } else { "/dev/lofi" };
         let scan = Command::new("zpool")
-            .args(["import", "-d", "/dev/lofi"])
+            .args(["import", "-d", search])
             .output()
             .context("run zpool import scan")?;
         let scan = String::from_utf8_lossy(&scan.stdout).to_string();
@@ -748,7 +752,7 @@ pub(crate) fn stage_gz_from_phase2(
             Command::new("zpool").args([
                 "import",
                 "-d",
-                "/dev/lofi",
+                search,
                 "-o",
                 "readonly=on",
                 "-R",
@@ -758,9 +762,12 @@ pub(crate) fn stage_gz_from_phase2(
             ]),
             "zpool import phase 2 pool",
         )?;
+        // mount takes the filesystem type with -t on Linux and with -F on
+        // illumos.
+        let type_flag = if linux { "-t" } else { "-F" };
         run(
             Command::new("mount").args([
-                "-F",
+                type_flag,
                 "zfs",
                 &format!("{POOL}/ROOT/ramdisk"),
                 mnt.join("ramdisk").as_str(),
@@ -790,7 +797,8 @@ pub(crate) fn stage_gz_from_phase2(
     })();
     let _ = Command::new("umount").arg(mnt.join("ramdisk")).output();
     let _ = Command::new("zpool").args(["export", POOL]).output();
-    let _ = Command::new("lofiadm").args(["-d", &dev]).output();
+    let detach = if linux { "losetup" } else { "lofiadm" };
+    let _ = Command::new(detach).args(["-d", &dev]).output();
     result
 }
 
@@ -809,12 +817,14 @@ pub(crate) fn recompose_lifted_gz(gz: &Utf8Path) -> Result<()> {
     let root = build_root()?;
     let manifest = fetch_omicron_raw(&root, commit, "package-manifest.toml")?;
     let dendrite = fetch_dendrite_softnpu(&root, &manifest)?;
-    // Baked default. The switch enforcer installs the launch's config.
+    // This config is the default that is baked into the image. At launch,
+    // the switch enforcer replaces it with the launch's config.
     let n = num_gimlets();
     let mgs_config = voxel_config::mgs::switch_config(
         0,
         &voxel_config::sp::SpFleet::sim(n),
         &[0, n.saturating_sub(1)],
+        false,
     );
     recompose_switch_zone(&gz.join("switch.tar.gz"), &dendrite, &mgs_config)
 }
@@ -858,6 +868,7 @@ fn fetch_dendrite_softnpu(
     build_root: &Utf8Path,
     manifest: &Utf8Path,
 ) -> Result<Utf8PathBuf> {
+    use sha2::{Digest, Sha256};
     let text = std::fs::read_to_string(manifest)
         .with_context(|| format!("read {manifest}"))?;
     let doc: toml::Table =
@@ -890,11 +901,12 @@ fn fetch_dendrite_softnpu(
             "fetch dendrite-softnpu",
         )?;
     }
-    let out = Command::new("digest")
-        .args(["-a", "sha256", cached.as_str()])
-        .output()
-        .context("run digest -a sha256")?;
-    let got = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let mut file = std::fs::File::open(&cached)
+        .with_context(|| format!("open {cached}"))?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher)
+        .with_context(|| format!("read {cached}"))?;
+    let got = format!("{:x}", hasher.finalize());
     if got != sha256 {
         let _ = std::fs::remove_file(&cached);
         bail!("dendrite-softnpu sha256 {got} != manifest {sha256}");

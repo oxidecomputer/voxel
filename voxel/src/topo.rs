@@ -561,7 +561,12 @@ pub(crate) fn stage_config(
             fs::create_dir_all(&dir)?;
             fs::write(
                 dir.join(format!("mgs-config-switch{slot}.toml")),
-                mgs::switch_config(slot as u8, &fleet, &scrimlet_indices),
+                mgs::switch_config(
+                    slot as u8,
+                    &fleet,
+                    &scrimlet_indices,
+                    cfg.sp.sensor_metrics,
+                ),
             )?;
             if emu {
                 // The scrimlet only needs an address on its rack's SP network
@@ -623,10 +628,24 @@ fn stage_sp_emu(
              point --sp-firmware at a directory of SP/RoT images"
         );
     };
-    // sp-emu runs the RoT in-process over sprot.
-    let rot = fw_dir.join("rot-a.zip");
+    // sp-emu emulates the RoT in the same process as the SP. `rot.image` is
+    // the RoT's slot A image.
+    let rot = fw_dir.join(crate::tufrepo::ROT_A_ZIP);
     fs::copy(&rot, out.join("rot.image"))
         .with_context(|| format!("stage RoT image from {rot}"))?;
+    // A firmware directory can lack a slot B image, and the RoT's slot B is
+    // then left erased. In that case, remove a slot B image that an earlier
+    // launch staged, so that sp-emu does not flash it beside this firmware's
+    // slot A image.
+    let rot_b = fw_dir.join(crate::tufrepo::ROT_B_ZIP);
+    let staged_b = out.join(crate::sp_host::ROT_B_IMAGE);
+    if rot_b.exists() {
+        fs::copy(&rot_b, &staged_b)
+            .with_context(|| format!("stage RoT slot B image from {rot_b}"))?;
+    } else if staged_b.exists() {
+        fs::remove_file(&staged_b)
+            .with_context(|| format!("remove stale {staged_b}"))?;
+    }
     // A staged bootleby turns on sp-emu secure boot.
     let bootleby = fw_dir.join("bootleby.zip");
     if bootleby.exists() {

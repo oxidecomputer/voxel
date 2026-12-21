@@ -144,7 +144,7 @@ pub(crate) fn render_smf(
     })?;
     let [mgs, sp_sim, sled_agent] = RENDERED_SMF;
     let writes = [
-        (mgs, voxel_config::mgs::switch_config(0, &fleet, &scrimlets)),
+        (mgs, voxel_config::mgs::switch_config(0, &fleet, &scrimlets, false)),
         (sp_sim, fleet.sp_sim_config()),
         (
             sled_agent,

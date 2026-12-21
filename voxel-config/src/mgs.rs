@@ -99,6 +99,9 @@ const PORT_COMMENT: &str = r#"# `[[switch.port.*]]` defines the local data link 
 # logical ID of the remote SP ("sled 7", "switch 1", etc.), which must have an
 # entry for each member of `[[switch.location.description]]` above."#;
 
+const METRICS_COMMENT: &str = r#"# MGS reads every sensor on every SP once a second when metrics are enabled.
+# voxel sets this from `sp.sensor_metrics`."#;
+
 const FOOTER: &str = r#"[log]
 # Show log messages of this level and more severe
 level = "debug"
@@ -112,13 +115,20 @@ mode = "stderr-terminal"
 #if_exists = "append"
 "#;
 
-/// Generate switch0's MGS-sim config from the SP `fleet`, with scrimlets at sled
-/// indices `scrimlets` (exactly two: switch0/switch1's MGS run there). The
-/// `[[switch.port]]` table - addresses, ports, fake-interfaces, ignition
-/// targets - is derived from the fleet, so MGS and the SP provider agree by
-/// construction (the sidecar SP is the switch port; each gimlet SP is a sled
-/// port).
-fn switch0_config(fleet: &SpFleet, scrimlets: &[usize]) -> String {
+/// Generate the MGS config for switch0. `fleet` is the rack's SP fleet.
+/// `scrimlets` holds the sled indices of the two scrimlets, which is where
+/// the MGS for switch0 and the MGS for switch1 run.
+///
+/// The `[[switch.port]]` entries are written from `fleet`: a switch port for
+/// the sidecar SP, and a sled port for each gimlet SP. The addresses, the
+/// fake interface, and the ignition target in each entry come from the
+/// fleet's `Sp`. The SP provider is configured from the same `Sp`, so MGS
+/// and the SPs cannot disagree about them.
+fn switch0_config(
+    fleet: &SpFleet,
+    scrimlets: &[usize],
+    sensor_metrics: bool,
+) -> String {
     assert_eq!(
         scrimlets.len(),
         2,
@@ -166,12 +176,18 @@ fn switch0_config(fleet: &SpFleet, scrimlets: &[usize]) -> String {
         writeln!(o).unwrap();
     }
 
+    writeln!(o, "[metrics]").unwrap();
+    writeln!(o, "{METRICS_COMMENT}").unwrap();
+    writeln!(o, "disabled = {}", !sensor_metrics).unwrap();
+    writeln!(o).unwrap();
+
     write!(o, "{FOOTER}").unwrap();
 
-    // The emulator answers MGS far slower than sp-sim (RPCs take seconds), so when
-    // any SP is emulator-backed, widen MGS's per-attempt RPC timeout or discovery
-    // spuriously fails. The "SP online" gate (voxel-init) covers the long boot;
-    // this only needs to cover a single slow RPC. sp-sim keeps the tight default.
+    // An emulated SP can take seconds to answer one MGS request, which is
+    // much slower than sp-sim. MGS discovery fails against an emulated SP
+    // with the default per-attempt timeout, so use the longer timeout when
+    // any SP in the fleet is emulated. The timeout has to cover one slow
+    // request and no more. voxel-init waits separately for the SPs to boot.
     if fleet.has_emu() {
         o = o.replace(
             &format!(
@@ -183,14 +199,23 @@ fn switch0_config(fleet: &SpFleet, scrimlets: &[usize]) -> String {
     o
 }
 
-/// Render the MGS-simulator config for the switch zone in `slot` (0 or 1) for the
-/// given SP `fleet`, with scrimlets at `scrimlets` (two sled indices).
+/// Render the MGS config for the switch zone in `slot` (0 or 1). `fleet` is
+/// the rack's SP fleet, and `scrimlets` holds the sled indices of the two
+/// scrimlets.
 ///
-/// Slot 0 is switch0; any other slot derives its config by rewriting the
-/// `fake-switch0` interface name and each simulated SP port's trailing instance
-/// digit to the slot number (see the module docs).
-pub fn switch_config(slot: u8, fleet: &SpFleet, scrimlets: &[usize]) -> String {
-    let base = switch0_config(fleet, scrimlets);
+/// Slot 0 gets the switch0 config. Any other slot gets the switch0 config
+/// with two changes: the interface name `fake-switch0` becomes
+/// `fake-switch{slot}`, and the last digit of each SP port becomes the slot
+/// number. The module docs describe the port scheme.
+///
+/// MGS polls the SPs' sensors only when `sensor_metrics` is true.
+pub fn switch_config(
+    slot: u8,
+    fleet: &SpFleet,
+    scrimlets: &[usize],
+    sensor_metrics: bool,
+) -> String {
+    let base = switch0_config(fleet, scrimlets, sensor_metrics);
     if slot == 0 {
         return base;
     }
@@ -225,8 +250,9 @@ pub fn switch_config(slot: u8, fleet: &SpFleet, scrimlets: &[usize]) -> String {
 mod tests {
     use super::*;
 
-    /// The original a4x2 4-sled switch0 config - generation must reproduce this
-    /// byte-for-byte (the known-good baseline that brought up the live rack).
+    /// The a4x2 4-sled switch0 config with voxel's `[metrics]` section added.
+    /// [`switch_config`] must return exactly this text for slot 0 of a 4-sled
+    /// sim fleet.
     const REFERENCE_4SLED: &str = r#"#
 # Oxide API: example configuration file
 #
@@ -345,6 +371,11 @@ ereport-addr = "[::1]:44440"
 ignition-target = 0
 location = { switch0 = ["sled", 3], switch1 = ["sled", 3] }
 
+[metrics]
+# MGS reads every sensor on every SP once a second when metrics are enabled.
+# voxel sets this from `sp.sensor_metrics`.
+disabled = true
+
 [log]
 # Show log messages of this level and more severe
 level = "debug"
@@ -360,24 +391,32 @@ mode = "stderr-terminal"
 
     #[test]
     fn four_sled_switch0_is_byte_exact_to_reference() {
-        // The generator must reproduce the live-validated 4-sled config exactly -
-        // the default `sim` fleet keeps MGS on loopback, so nothing changes.
+        // A sim fleet has every SP on loopback, as the reference does.
         assert_eq!(
-            switch_config(0, &SpFleet::sim(4), &[0, 3]),
+            switch_config(0, &SpFleet::sim(4), &[0, 3], false),
             REFERENCE_4SLED
         );
     }
 
     #[test]
+    fn sensor_metrics_enables_mgs_metrics() {
+        let off = switch_config(0, &SpFleet::sim(4), &[0, 3], false);
+        let on = switch_config(0, &SpFleet::sim(4), &[0, 3], true);
+        assert!(off.contains("[metrics]\n"));
+        assert!(off.contains("\ndisabled = true\n"));
+        assert!(on.contains("\ndisabled = false\n"));
+    }
+
+    #[test]
     fn emulated_backend_repoints_mgs_off_loopback() {
-        // The pluggable bit: an emulated fleet swaps the MGS address but keeps
-        // the port scheme + structure (still valid, still byte-identical except
-        // the host).
+        // MGS reaches an emulated fleet's SPs at the SP host's address, on
+        // the same ports as a sim fleet's SPs.
         let host = crate::config::sp_host_addr(0);
         let s = switch_config(
             0,
             &SpFleet::new(4, crate::sp::SpBackend::Emu { addr: host.clone() }),
             &[0, 3],
+            false,
         );
         let _: toml::Value =
             toml::from_str(&s).expect("emulated switch0 valid TOML");
@@ -388,7 +427,7 @@ mode = "stderr-terminal"
 
     #[test]
     fn switch1_transform_unchanged() {
-        let s1 = switch_config(1, &SpFleet::sim(4), &[0, 3]);
+        let s1 = switch_config(1, &SpFleet::sim(4), &[0, 3], false);
         let _: toml::Value = toml::from_str(&s1).expect("switch1 valid TOML");
         assert!(s1.contains(
             "local_ignition_controller_interface = \"fake-switch1\""
@@ -403,23 +442,23 @@ mode = "stderr-terminal"
 
     #[test]
     fn emu_fleet_widens_mgs_timeout() {
-        // Any emulator-backed SP -> lenient per-attempt RPC timeout.
+        // One emulated SP is enough to select the longer timeout.
         let f = SpFleet::sim_with_emu(
             &[0, 1, 2, 3],
             &["sidecar".into()],
             &crate::config::sp_host_addr(0),
         );
-        let s = switch_config(0, &f, &[0, 3]);
+        let s = switch_config(0, &f, &[0, 3], false);
         assert!(s.contains("per_attempt_timeout_millis = 15000"));
         assert!(!s.contains("per_attempt_timeout_millis = 2000"));
-        // All-sim keeps the tight default (byte-exact reference unaffected).
-        let sim = switch_config(0, &SpFleet::sim(4), &[0, 3]);
+        // A fleet with no emulated SP keeps the default timeout.
+        let sim = switch_config(0, &SpFleet::sim(4), &[0, 3], false);
         assert!(sim.contains("per_attempt_timeout_millis = 2000"));
     }
 
     #[test]
     fn scales_to_six_sleds() {
-        let s = switch_config(0, &SpFleet::sim(6), &[0, 5]);
+        let s = switch_config(0, &SpFleet::sim(6), &[0, 5], false);
         let v: toml::Value = toml::from_str(&s).expect("6-sled valid TOML");
         // 1 switch port + 6 sled ports.
         assert_eq!(v["switch"]["port"].as_array().unwrap().len(), 7);
