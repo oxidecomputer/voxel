@@ -242,7 +242,7 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum HeadingCmd {
-    /// Make it so. Needs root (`pfexec`).
+    /// Make it so. Needs root.
     Engage {
         /// Discard uncommitted changes in the builder's omicron checkout.
         #[arg(long)]
