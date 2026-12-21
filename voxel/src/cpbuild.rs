@@ -169,9 +169,15 @@ pub(crate) async fn create(
 }
 
 pub(crate) async fn create_cp(b: CpBuild<'_>) -> Result<()> {
-    if std::env::consts::OS != "solaris" && !cfg!(target_os = "illumos") {
-        // Belt and braces: the omicron build and falcon are Helios-only.
-        eprintln!("[voxel] warning: control-plane builds are Helios-only");
+    // This build compiles omicron with the host's toolchain, and the sleds
+    // run illumos.
+    if !cfg!(target_os = "illumos") {
+        bail!(
+            "image create builds omicron on the host, which works only on an \
+             illumos host. On this host, build the image in a builder \
+             (`voxel builder up <sha>`, then `voxel builder build`) or from \
+             a TUF repo (`voxel image create --from-tuf <repo.zip>`)."
+        );
     }
     let root = build_root()?;
     let cargo_bay = fresh_cargo_bay("vbuild")?;
