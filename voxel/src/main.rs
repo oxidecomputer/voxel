@@ -350,6 +350,10 @@ enum ImageCmd {
     ///
     /// `--src <path>` instead builds an existing omicron checkout/worktree AS-IS
     /// (the dev loop: your working-tree edits, warm target).
+    ///
+    /// Both forms compile omicron on the host and work only on an illumos
+    /// host. `--from-tuf` works on any host. On a Linux host, build from
+    /// source with `voxel builder`.
     Create {
         /// omicron git commit (or tag) to build and pin the image to (default:
         /// the omicron rev voxel itself is pinned to, or the rev a `--from-tuf`

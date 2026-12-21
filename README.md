@@ -90,7 +90,9 @@ accessing, and tearing down a rack, see the
 
 1. `cargo build` builds voxel.
 2. `voxel image create` builds omicron with a pinned commit and bakes `voxel-cp-<HASH>`
-   (30-45 min).
+   (30-45 min). This compiles omicron on the host and works only on an
+   illumos host. On a Linux host, use `voxel builder up <sha>` and
+   `voxel builder build`, or `voxel image create --from-tuf <repo.zip>`.
 3. `voxel image create-frr proto` bakes `voxel-frr-proto` (omicron-independent;
    build once, reuse for any commit). It stages the static Linux `voxel-init`,
    which CI publishes as `voxel-init-linux` next to `voxel`. From a checkout,
