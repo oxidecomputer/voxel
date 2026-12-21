@@ -5,12 +5,14 @@ members = [
     "voxel-config",
     "voxel",
     "voxel-init",
+    "xtask",
 ]
 
 [workspace.dependencies]
 anyhow = "1.0.102"
 # The omicron commit voxel is pinned to. Bumping this rev is the new-omicron
-# motion; build.rs surfaces it to voxel image create. Keep all revs identical.
+# motion; build.rs surfaces it to voxel image create. Keep all revs identical
+# (except voxel's `commtest`, see voxel/Cargo.toml).
 rack-init-config = { git = "https://github.com/oxidecomputer/omicron", rev = "5a0d77608bae87da3065e8e95a9f74a03133cd06" }
 wicketd-commission-types-versions = { git = "https://github.com/oxidecomputer/omicron", rev = "5a0d77608bae87da3065e8e95a9f74a03133cd06" }
 wicketd-commission-client = { git = "https://github.com/oxidecomputer/omicron", rev = "5a0d77608bae87da3065e8e95a9f74a03133cd06" }
