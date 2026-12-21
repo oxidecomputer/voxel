@@ -491,13 +491,16 @@ fn clear_stale_builder(dataset: &str, workspace: &Utf8Path) -> Result<bool> {
     let topo = Dataset::new(format!("{dataset}/topo/{DEPLOY}"))?;
     let vnic = format!("{DEPLOY}_{NODE}_vn_vnic0");
     let orphans = workspace_propolis(workspace);
-    let have_vnic = Command::new("dladm")
-        .args(["show-vnic", &vnic])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+    // On a Linux host falcon gives the link another name, and it deletes a
+    // leftover link of that name before it creates the builder's.
+    let have_vnic = cfg!(target_os = "illumos")
+        && Command::new("dladm")
+            .args(["show-vnic", &vnic])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
     let have_pidfile = read_pidfile(falcon_dir(), NODE).is_some();
     if orphans.is_empty() && !have_vnic && !have_pidfile && !zfs::exists(&topo)
     {
@@ -508,7 +511,9 @@ fn clear_stale_builder(dataset: &str, workspace: &Utf8Path) -> Result<bool> {
     hyperstop(falcon_dir(), NODE);
     for pid in &orphans {
         eprintln!("[voxel] killing orphaned builder propolis (pid {pid})");
-        let _ = Command::new("pfexec").args(["kill", "-9", pid]).status();
+        let _ = Command::new(crate::util::AS_ROOT)
+            .args(["kill", "-9", pid])
+            .status();
     }
     // The zvol stays busy until the killed propolis is gone.
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -518,7 +523,7 @@ fn clear_stale_builder(dataset: &str, workspace: &Utf8Path) -> Result<bool> {
         std::thread::sleep(Duration::from_millis(250));
     }
     if have_vnic {
-        let _ = Command::new("pfexec")
+        let _ = Command::new(crate::util::AS_ROOT)
             .args(["dladm", "delete-vnic", &vnic])
             .status();
     }
@@ -548,7 +553,12 @@ fn workspace_propolis(workspace: &Utf8Path) -> Vec<String> {
         .map(str::trim)
         .filter(|pid| !pid.is_empty())
         .filter(|pid| {
-            let cwd = std::fs::read_link(format!("/proc/{pid}/path/cwd")).ok();
+            let link = if cfg!(target_os = "linux") {
+                format!("/proc/{pid}/cwd")
+            } else {
+                format!("/proc/{pid}/path/cwd")
+            };
+            let cwd = std::fs::read_link(link).ok();
             cwd.is_some() && cwd.as_deref() == want.as_deref()
         })
         .map(str::to_string)
