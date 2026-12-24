@@ -15,6 +15,7 @@
 
 use anyhow::{Context, Result, bail};
 use camino::{Utf8Path, Utf8PathBuf};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -91,6 +92,11 @@ const BART_RKTH: &str =
 /// host composite holding both pieces.
 const HOST_BOARD: &str = "gimlet";
 const HOST_VARIANT: &str = "host";
+
+/// The softnpu dendrite zone, which releng ships beside the artifacts as an
+/// extra target: signed, but absent from the index. The host OS's switch zone
+/// has only the tofino build.
+const SOFTNPU_DENDRITE: &str = "repo/targets/extra/dendrite-softnpu.tar.gz";
 
 /// Firmware extracted from a repo, as the paths `[sp]` wants.
 pub(crate) struct FirmwareSet {
@@ -511,6 +517,48 @@ impl TufRepoSource {
             Layout::V2 { phase2, .. } => phase2,
         };
         self.hashes.get(member).map(String::as_str).unwrap_or(&self.commit)
+    }
+
+    /// A short id of the repo's contents, over every target's name and sha.
+    /// It tells rebuilds of one commit apart, which the system version does
+    /// not.
+    pub(crate) fn content_id(&self) -> String {
+        let mut h = Sha256::new();
+        for (member, sha) in &self.hashes {
+            h.update(format!("{member} {sha}\n"));
+        }
+        h.finalize().iter().take(4).map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The sha256 of the softnpu dendrite the repo carries, if it has one.
+    pub(crate) fn softnpu_dendrite_sha(&self) -> Option<&str> {
+        self.hashes.get(SOFTNPU_DENDRITE).map(String::as_str)
+    }
+
+    /// Write the repo's softnpu dendrite to `dest`, verified.
+    pub(crate) fn extract_softnpu_dendrite(
+        &self,
+        dest: &Utf8Path,
+    ) -> Result<()> {
+        let want = self.softnpu_dendrite_sha().with_context(|| {
+            format!("{} has no {SOFTNPU_DENDRITE}", self.path)
+        })?;
+        extract_member(&mut self.open()?, SOFTNPU_DENDRITE, dest)?;
+        let mut h = Sha256::new();
+        let mut f = File::open(dest).with_context(|| format!("open {dest}"))?;
+        std::io::copy(&mut f, &mut h)
+            .with_context(|| format!("read {dest}"))?;
+        let got: String =
+            h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        if got != want {
+            let _ = fs::remove_file(dest);
+            bail!(
+                "{SOFTNPU_DENDRITE} in {} has sha256 {got}, its metadata says \
+                 {want}",
+                self.path
+            );
+        }
+        Ok(())
     }
 
     /// Every target member with its sha.

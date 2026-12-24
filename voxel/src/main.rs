@@ -116,15 +116,19 @@ enum Cmd {
         #[arg(long, value_name = "DIR", value_parser = abs_path)]
         sp_firmware: Option<Utf8PathBuf>,
     },
-    /// Set course for omicron REV: build whatever images are missing (frr,
-    /// builder, `voxel-cp-<rev>` in the builder), point `image.cp` at it,
-    /// `launch --emu`, `status` and `commtest`. Steps already done are
-    /// skipped. Given a named builder instead, build `voxel-cp-<name>` from
-    /// its tree as it stands. Without `engage`, print the plan.
+    /// Set course for an omicron: build whatever images are missing, point
+    /// `image.cp` at the result, `launch --emu`, `status` and `commtest`.
+    /// Without `engage`, print the plan.
+    ///
+    /// Steps already done are skipped. A commit is built in its own builder,
+    /// a named builder's tree is built as it stands, and a TUF repo is not
+    /// built at all: the rack runs what is in it.
     Heading {
-        /// omicron commit sha, or the name of a builder (`voxel builder up
-        /// <name>`) whose tree to build.
-        rev: String,
+        /// What to run: an omicron commit sha (7-40 hex digits; not a branch
+        /// or tag), the name of a builder (`voxel builder up <name>`), or the
+        /// path of a TUF repo (anything with a `/` or ending in `.zip`).
+        #[arg(value_parser = heading::Source::parse)]
+        source: heading::Source,
         #[command(subcommand)]
         engage: Option<HeadingCmd>,
     },
@@ -253,6 +257,7 @@ enum HeadingCmd {
     Engage {
         /// Discard uncommitted changes in the builder's omicron checkout.
         /// Has no effect with a named builder, which is never checked out.
+        /// Not for a TUF repo, which has no builder.
         #[arg(long)]
         force: bool,
     },
@@ -949,11 +954,11 @@ async fn main() -> Result<(), Error> {
             };
             rack::cmd_launch(&load_config(&config_path)?, &cli.name, opts).await
         }
-        Cmd::Heading { rev, engage } => {
+        Cmd::Heading { source, engage } => {
             heading::run(heading::Opts {
                 config_path: &config_path,
                 name: &cli.name,
-                rev,
+                source,
                 engage: engage.is_some(),
                 force: matches!(
                     engage,
@@ -1262,7 +1267,7 @@ mod tests {
     }
 
     #[test]
-    fn heading_parses_rev_then_engage() {
+    fn heading_parses_source_then_engage() {
         use clap::Parser;
         let cli = super::Cli::try_parse_from([
             "voxel", "heading", "5ce2b2c", "engage",
@@ -1271,9 +1276,9 @@ mod tests {
         assert!(matches!(
             cli.cmd,
             super::Cmd::Heading {
-                ref rev,
+                source: super::heading::Source::Builder(ref id),
                 engage: Some(super::HeadingCmd::Engage { force: false }),
-            } if rev == "5ce2b2c"
+            } if id == "5ce2b2c"
         ));
         let cli = super::Cli::try_parse_from([
             "voxel", "heading", "5ce2b2c", "engage", "--force",

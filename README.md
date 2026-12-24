@@ -64,6 +64,20 @@ voxel builder sync ~/omicron --rev scratch   # or rsync into /work/omicron
 pfexec voxel heading scratch engage
 ```
 
+To run a TUF repo, give heading its path. Nothing is compiled and no builder is
+involved: the image is baked from the repo's own artifacts.
+
+```sh
+pfexec voxel heading out/releng/repo.zip engage
+```
+
+The image is named `voxel-cp-<sha>-tuf-<id>`, where `<id>` comes from the repo's
+contents, so a rebuilt repo gets a new image. The repo's switch zone has the
+Tofino build of dendrite, which voxel replaces with the SoftNPU build the repo
+carries in `extra/`. If a repo has none, voxel uses the one its omicron commit
+pins, but only when the repo was built with that same dendrite; otherwise it
+stops. This works only in the global zone, not in a topology zone.
+
 ### Building the archive yourself
 
 `cargo xtask dist` builds exactly what CI publishes (CI runs this command),

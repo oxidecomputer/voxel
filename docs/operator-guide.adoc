@@ -268,13 +268,31 @@ pfexec voxel image create --from-tuf /path/to/repo.zip
 ----
 
 This extracts the pre-built zones directly from the release artifacts and is
-significantly faster. The TUF repository must be from the same exact Omicron
-commit in `Cargo.toml`.
+significantly faster. The image is named `voxel-cp-<commit>-tuf-<id>`, where
+`<id>` identifies the repository's contents. Voxel's generated rack
+configuration tracks the Omicron commit in `Cargo.toml`, and Voxel says so if
+the repository is from a different one.
 
-WARNING: The TUF repository's phase-2 sled-agent targets production switch
-hardware. The command above builds a usable Voxel image, but its scrimlet sleds
-cannot run the SoftNPU switch role. To enable SoftNPU scrimlets, build a matching
-sled-agent package from the same public Omicron commit on Helios:
+To build the image and bring up a rack on it in one go:
+
+[source,sh]
+----
+pfexec voxel heading /path/to/repo.zip engage
+----
+
+Both commands must run in the global zone, not in a topology zone.
+
+The switch zone in the repository has the Tofino build of Dendrite, so Voxel
+replaces it with a SoftNPU build. It takes the one the repository carries as
+`extra/dendrite-softnpu.tar.gz`. For a repository without that file, Voxel
+fetches the build that the repository's Omicron commit pins, but only if the
+repository was built with the same Dendrite. Otherwise it stops, because the
+rack would not be running what is in the repository.
+
+NOTE: Sled-agent detects the SoftNPU switch at startup as of Omicron
+`d41a8c3a`. In an older repository it supports only production switch hardware,
+and the scrimlets cannot run the switch role. For those, build a matching
+sled-agent package on Helios from the same Omicron commit:
 
 [source,sh]
 ----

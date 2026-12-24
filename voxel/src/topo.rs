@@ -238,6 +238,9 @@ pub(crate) const PROP_OMICRON_DIRTY: &str = "voxel:omicron-dirty";
 pub(crate) const PROP_TUF_VERSION: &str = "voxel:tuf-version";
 /// Firmware directory image create --from-tuf extracted from the same repo.
 pub(crate) const PROP_TUF_FW: &str = "voxel:tuf-fw";
+/// The softnpu dendrite zone a --from-tuf image runs. Anything that lifts the
+/// same repo's switch zone again needs this one, not the omicron pin's.
+pub(crate) const PROP_TUF_DENDRITE: &str = "voxel:tuf-dendrite";
 
 fn image_dataset(image: &str) -> String {
     format!("{}/img/{image}", falcon_dataset())

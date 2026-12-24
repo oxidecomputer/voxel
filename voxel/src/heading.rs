@@ -2,9 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `voxel heading <rev|name> [engage]`: everything from a fresh install to a
-//! commtest-verified `--emu` rack running omicron `<rev>`, or whatever tree
-//! the named builder `<name>` holds.
+//! `voxel heading <rev|name|repo.zip> [engage]`: everything from a fresh
+//! install to a commtest-verified `--emu` rack running omicron `<rev>`,
+//! whatever tree the named builder `<name>` holds, or a TUF repo.
 //!
 //! The steps are the ones an operator would otherwise run by hand: the frr
 //! and builder images, a `voxel-cp-<rev>` image built in the builder,
@@ -21,109 +21,206 @@
 //! `voxel-cp-<name>` image is rebuilt on every engage. The one exception is a
 //! rack already up on that image, which is kept; `voxel destroy` it to
 //! rebuild.
+//!
+//! A TUF repo needs no builder: its image is baked straight from its
+//! artifacts (see `cpbuild`), and named by its contents, so a rebuilt repo
+//! gets a new image.
 
 use crate::builder::Builder;
 use crate::commtest;
+use crate::cpbuild;
 use crate::imagebuild;
 use crate::rack::{self, LaunchOpts};
+use crate::tufrepo::TufRepoSource;
 use anyhow::{Context, Result, anyhow, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use voxel_config::{VoxelConfig, config as vcfg};
 
+/// What to run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// A builder id: an omicron commit sha or a builder name.
+    Builder(String),
+    /// A TUF repo zip, as an absolute path.
+    Tuf(Utf8PathBuf),
+}
+
+impl Source {
+    /// The clap parser. Neither form of builder id can hold a `/` or a `.`,
+    /// so a path is never taken for one.
+    pub(crate) fn parse(s: &str) -> Result<Self, String> {
+        if s.contains('/') || s.ends_with(".zip") {
+            return crate::abs_path(s).map(Self::Tuf);
+        }
+        match crate::builder::parse_id(s) {
+            Ok(_) => Ok(Self::Builder(s.to_string())),
+            Err(e) => Err(format!(
+                "{e}, nor the path of a TUF repo (with a '/' or ending in .zip)"
+            )),
+        }
+    }
+}
+
+impl std::fmt::Display for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Builder(id) => f.write_str(id),
+            Self::Tuf(path) => f.write_str(path.as_str()),
+        }
+    }
+}
+
 pub(crate) struct Opts<'a> {
     pub config_path: &'a Utf8Path,
     pub name: &'a str,
-    pub rev: &'a str,
+    pub source: &'a Source,
     pub engage: bool,
     /// Discard uncommitted changes in the builder's checkout.
     pub force: bool,
 }
 
-/// What the course needs and which parts of it already exist.
-struct Plan {
+/// How the cp image gets built.
+enum Build {
+    Builder(BuilderPlan),
+    Tuf(TufRepoSource),
+}
+
+struct BuilderPlan {
+    /// The builder id as given.
+    id: String,
     /// The builder's key: the rev's first 7 digits, or the builder name.
     key: String,
     /// A named builder, whose tree heading builds as it finds it.
     named: bool,
+    image: String,
+    image_ready: bool,
+    /// The builder image is needed: no cp image, and no builder disk for this
+    /// rev or to copy one from.
+    image_needed: bool,
+}
+
+/// What the course needs and which parts of it already exist.
+struct Plan {
+    build: Build,
     frr: String,
     frr_ready: bool,
-    builder: String,
-    builder_ready: bool,
     cp: String,
     cp_ready: bool,
     cp_selected: bool,
     rack_up: bool,
-    /// The builder image is needed: no cp image, and no builder disk for this
-    /// rev or to copy one from.
-    builder_needed: bool,
 }
 
 impl Plan {
-    fn new(cfg: &VoxelConfig, rev: &str) -> Result<Self> {
-        let (key, sha) = crate::builder::parse_id(rev)?;
-        let named = sha.is_none();
-        if named && !Builder::new(cfg.clone(), rev)?.exists()? {
-            bail!(
-                "no builder {key}; `pfexec voxel builder up {key}`, then fill \
-                 it with `voxel builder sync <dir> --rev {key}` or rsync"
-            );
-        }
+    fn new(cfg: &VoxelConfig, source: &Source) -> Result<Self> {
         let frr = cfg.image.frr_image();
-        let builder = cfg.builder_image();
-        let cp = cp_image(&key);
-        let cp_selected = cfg.image.cp_image() == cp;
         let rack_up = rack_up(cfg);
-        let cp_ready = match named {
-            // The tree may have changed since the last build; only a rack
-            // running the image keeps it.
-            true => rack_up && cp_selected && image_exists(&cp),
-            false => image_exists(&cp),
+        let selected = |cp: &str| cfg.image.cp_image() == cp;
+        let (build, cp, cp_ready) = match source {
+            Source::Tuf(path) => {
+                let t = TufRepoSource::load(path)?;
+                let cp = cpbuild::tuf_image(&t);
+                // The bake stamps the firmware last, so an image without it
+                // was interrupted, and could not `launch --emu` anyway.
+                let ready = image_exists(&cp)
+                    && crate::topo::tuf_firmware(&cp).is_some();
+                (Build::Tuf(t), cp, ready)
+            }
+            Source::Builder(id) => {
+                let (key, sha) = crate::builder::parse_id(id)?;
+                let named = sha.is_none();
+                if named && !Builder::new(cfg.clone(), id)?.exists()? {
+                    bail!(
+                        "no builder {key}; `pfexec voxel builder up {key}`, \
+                         then fill it with `voxel builder sync <dir> --rev \
+                         {key}` or rsync"
+                    );
+                }
+                let cp = cp_image(&key);
+                let cp_ready = match named {
+                    // The tree may have changed since the last build; only a
+                    // rack running the image keeps it.
+                    true => rack_up && selected(&cp) && image_exists(&cp),
+                    false => image_exists(&cp),
+                };
+                let image = cfg.builder_image();
+                let image_ready = image_exists(&image);
+                let image_needed = !cp_ready
+                    && !image_ready
+                    && Builder::new(cfg.clone(), id)?.needs_image()?;
+                let plan = BuilderPlan {
+                    id: id.clone(),
+                    key,
+                    named,
+                    image,
+                    image_ready,
+                    image_needed,
+                };
+                (Build::Builder(plan), cp, cp_ready)
+            }
         };
-        let builder_ready = image_exists(&builder);
-        let builder_needed = !cp_ready
-            && !builder_ready
-            && Builder::new(cfg.clone(), rev)?.needs_image()?;
         Ok(Self {
-            key,
-            named,
+            build,
             frr_ready: image_exists(&frr),
-            builder_ready,
             cp_ready,
-            cp_selected,
+            cp_selected: selected(&cp),
             rack_up,
-            builder_needed,
             frr,
-            builder,
             cp,
         })
     }
 
-    fn print(&self, rev: &str) {
-        let mark = |done: bool| if done { "done" } else { "todo" };
-        match self.named {
-            true => println!("heading: builder {rev}'s omicron tree"),
-            false => println!("heading: omicron {rev}"),
-        }
-        println!("  [{}] frr image {}", mark(self.frr_ready), self.frr);
-        let builder = match (self.builder_ready, self.builder_needed) {
-            (true, _) => "done",
-            (false, true) => "todo",
-            (false, false) => "skip",
-        };
-        println!("  [{builder}] builder image {}", self.builder);
-        let note = match (self.named, self.cp_ready) {
-            (true, true) => {
-                "; the rack is up on it, `voxel destroy` to rebuild".to_string()
+    /// What the rack will run, for the first and last lines of output.
+    fn destination(&self) -> String {
+        match &self.build {
+            Build::Builder(b) if b.named => {
+                format!("builder {}'s omicron tree", b.id)
             }
-            (true, false) => ", rebuilt from its current tree".to_string(),
-            (false, _) => String::new(),
+            Build::Builder(b) => format!("omicron {}", b.id),
+            Build::Tuf(t) => {
+                format!("TUF repo {} ({})", t.path, t.system_version)
+            }
+        }
+    }
+
+    fn print(&self) {
+        let mark = |done: bool| if done { "done" } else { "todo" };
+        println!("heading: {}", self.destination());
+        println!("  [{}] frr image {}", mark(self.frr_ready), self.frr);
+        let how = match &self.build {
+            Build::Builder(b) => {
+                let builder = match (b.image_ready, b.image_needed) {
+                    (true, _) => "done",
+                    (false, true) => "todo",
+                    (false, false) => "skip",
+                };
+                println!("  [{builder}] builder image {}", b.image);
+                let note = match (b.named, self.cp_ready) {
+                    (true, true) => {
+                        "; the rack is up on it, `voxel destroy` to rebuild"
+                    }
+                    (true, false) => ", rebuilt from its current tree",
+                    (false, _) => "",
+                };
+                format!("built in builder {}{note}", b.key)
+            }
+            Build::Tuf(_) => "baked from the repo".to_string(),
         };
-        println!(
-            "  [{}] cp image {} (built in builder {}{note})",
-            mark(self.cp_ready),
-            self.cp,
-            self.key
-        );
+        println!("  [{}] cp image {} ({how})", mark(self.cp_ready), self.cp);
+        if let Build::Tuf(t) = &self.build {
+            println!(
+                "         softnpu dendrite: {}",
+                match t.softnpu_dendrite_sha() {
+                    Some(_) => "the repo's",
+                    None =>
+                        "not in the repo; its omicron commit's pin, if the \
+                         repo was built with that dendrite",
+                }
+            );
+            println!(
+                "         not from the repo: sidecar-lite, voxel-init, \
+                 omicron's OPTE install scripts (from GitHub)"
+            );
+        }
         println!("  [{}] image.cp = {}", mark(self.cp_selected), self.cp);
         let launch = match (self.rack_up, self.cp_selected) {
             (false, _) => "todo",
@@ -137,10 +234,14 @@ impl Plan {
 }
 
 pub(crate) async fn run(o: Opts<'_>) -> Result<()> {
-    let rev = o.rev;
+    let source = o.source;
+    if o.force && matches!(source, Source::Tuf(_)) {
+        bail!("--force is for a builder's checkout; a TUF repo has none");
+    }
     let cfg = crate::load_config(o.config_path)?;
-    let plan = Plan::new(&cfg, rev)?;
-    plan.print(rev);
+    let plan = Plan::new(&cfg, source)?;
+    plan.print();
+    let arrived = format!("arrived: {}", plan.destination());
     if plan.rack_up && !plan.cp_selected {
         bail!(
             "a rack running {} is up; `voxel destroy` it first",
@@ -148,14 +249,17 @@ pub(crate) async fn run(o: Opts<'_>) -> Result<()> {
         );
     }
     if !o.engage {
-        println!("`pfexec voxel heading {rev} engage` to make it so");
+        println!("`pfexec voxel heading {source} engage` to make it so");
         return Ok(());
     }
     // Every step creates datasets, vnics or VMs. Fail now, not after the
     // downloads.
     // SAFETY: geteuid(2) has no preconditions and does not dereference memory.
     if unsafe { libc::geteuid() } != 0 {
-        bail!("engage needs root: `pfexec voxel heading {rev} engage`");
+        bail!("engage needs root: `pfexec voxel heading {source} engage`");
+    }
+    if !plan.cp_ready && matches!(plan.build, Build::Tuf(_)) {
+        cpbuild::tuf_preflight()?;
     }
 
     // Image builds cd into image-build/; everything after them expects the
@@ -181,40 +285,61 @@ pub(crate) async fn run(o: Opts<'_>) -> Result<()> {
         .await?;
         back()?;
     }
-    if plan.builder_needed {
-        step(&format!("building builder image {}", plan.builder));
-        let version = label(&plan.builder, "voxel-builder-")?;
-        imagebuild::create_builder(
-            version,
-            &dataset,
-            Some(&cfg.external),
-            rev,
-            propolis,
-        )
-        .await?;
-        back()?;
-    }
-    if !plan.cp_ready {
-        step(&format!("building {} in the builder", plan.cp));
-        let b = Builder::new(cfg.clone(), rev)?;
-        if b.is_named() {
-            // Nothing to check out: build the tree as it is.
-            if !b.is_up()? {
-                b.up(false, false, false).await?;
+    match plan.build {
+        Build::Builder(b) => {
+            if b.image_needed {
+                step(&format!("building builder image {}", b.image));
+                let version = label(&b.image, "voxel-builder-")?;
+                imagebuild::create_builder(
+                    version,
+                    &dataset,
+                    Some(&cfg.external),
+                    &b.id,
+                    propolis,
+                )
+                .await?;
                 back()?;
             }
-        } else {
-            if b.is_up()? {
-                // `up` is what checks out the rev, so cycle a running builder.
-                b.down(false, false).await?;
+            if !plan.cp_ready {
+                step(&format!("building {} in the builder", plan.cp));
+                let builder = Builder::new(cfg.clone(), &b.id)?;
+                if builder.is_named() {
+                    // Nothing to check out: build the tree as it is.
+                    if !builder.is_up()? {
+                        builder.up(false, false, false).await?;
+                        back()?;
+                    }
+                } else {
+                    if builder.is_up()? {
+                        // `up` is what checks out the rev, so cycle a running
+                        // builder.
+                        builder.down(false, false).await?;
+                    }
+                    builder.up(o.force, false, false).await?;
+                    back()?;
+                }
+                // The builder halts once the packaged tree is pulled, so it
+                // and the bake VM never hold the host's memory at the same
+                // time.
+                builder.build(label(&plan.cp, "voxel-cp-")?, true).await?;
+                back()?;
             }
-            b.up(o.force, false, false).await?;
-            back()?;
         }
-        // The builder halts once the packaged tree is pulled, so it and the
-        // bake VM never hold the host's memory at the same time.
-        b.build(label(&plan.cp, "voxel-cp-")?, true).await?;
-        back()?;
+        Build::Tuf(t) => {
+            if !plan.cp_ready {
+                step(&format!("baking {} from {}", plan.cp, t.path));
+                cpbuild::create_from_tuf(
+                    t,
+                    None,
+                    None,
+                    &dataset,
+                    Some(&cfg.external),
+                    propolis,
+                )
+                .await?;
+                back()?;
+            }
+        }
     }
     if !plan.cp_selected {
         step(&format!("image.cp = {}", plan.cp));
@@ -258,10 +383,7 @@ pub(crate) async fn run(o: Opts<'_>) -> Result<()> {
             passthrough: &[],
         },
     )?;
-    match plan.named {
-        true => step(&format!("arrived: builder {rev}'s tree")),
-        false => step(&format!("arrived: omicron {rev}")),
-    }
+    step(&arrived);
     Ok(())
 }
 
@@ -318,5 +440,30 @@ mod tests {
         assert_eq!(cp_image(&key("scratch")), "voxel-cp-scratch");
         assert_eq!(label("voxel-frr-proto", "voxel-frr-").unwrap(), "proto");
         assert!(label("my-frr", "voxel-frr-").is_err());
+    }
+
+    #[test]
+    fn sources() {
+        let builder = |s: &str| Source::Builder(s.to_string());
+        assert_eq!(Source::parse("5ce2b2c"), Ok(builder("5ce2b2c")));
+        assert_eq!(Source::parse("scratch"), Ok(builder("scratch")));
+        assert_eq!(
+            Source::parse("/a/repo.zip"),
+            Ok(Source::Tuf("/a/repo.zip".into()))
+        );
+        // Relative paths resolve against the invocation directory, because
+        // main changes to the workdir before heading runs.
+        let cwd =
+            Utf8PathBuf::try_from(std::env::current_dir().unwrap()).unwrap();
+        for (given, want) in [
+            ("repo.zip", "repo.zip"),
+            ("./repo.zip", "repo.zip"),
+            ("out/releng/repo", "out/releng/repo"),
+        ] {
+            assert_eq!(Source::parse(given), Ok(Source::Tuf(cwd.join(want))));
+        }
+        let err = Source::parse("Not-A-Source").unwrap_err();
+        assert!(err.contains("commit sha"), "{err}");
+        assert!(err.contains("TUF repo"), "{err}");
     }
 }
