@@ -98,6 +98,10 @@ const HOST_VARIANT: &str = "host";
 /// has only the tofino build.
 const SOFTNPU_DENDRITE: &str = "repo/targets/extra/dendrite-softnpu.tar.gz";
 
+/// The omicron source files an image build needs, from the tree releng built.
+/// Another extra target.
+const OMICRON_SRC: &str = "repo/targets/extra/omicron-src.tar";
+
 /// Firmware extracted from a repo, as the paths `[sp]` wants.
 pub(crate) struct FirmwareSet {
     pub gimlet: Utf8PathBuf,
@@ -535,25 +539,40 @@ impl TufRepoSource {
         self.hashes.get(SOFTNPU_DENDRITE).map(String::as_str)
     }
 
+    /// The sha256 of the omicron source files the repo carries, if it does.
+    pub(crate) fn omicron_src_sha(&self) -> Option<&str> {
+        self.hashes.get(OMICRON_SRC).map(String::as_str)
+    }
+
     /// Write the repo's softnpu dendrite to `dest`, verified.
     pub(crate) fn extract_softnpu_dendrite(
         &self,
         dest: &Utf8Path,
     ) -> Result<()> {
-        let want = self.softnpu_dendrite_sha().with_context(|| {
-            format!("{} has no {SOFTNPU_DENDRITE}", self.path)
-        })?;
-        extract_member(&mut self.open()?, SOFTNPU_DENDRITE, dest)?;
+        self.extract_verified(SOFTNPU_DENDRITE, dest)
+    }
+
+    /// Write the tar of the repo's omicron source files to `dest`, verified.
+    pub(crate) fn extract_omicron_src(&self, dest: &Utf8Path) -> Result<()> {
+        self.extract_verified(OMICRON_SRC, dest)
+    }
+
+    fn extract_verified(&self, member: &str, dest: &Utf8Path) -> Result<()> {
+        let want = self
+            .hashes
+            .get(member)
+            .with_context(|| format!("{} has no {member}", self.path))?;
+        extract_member(&mut self.open()?, member, dest)?;
         let mut h = Sha256::new();
         let mut f = File::open(dest).with_context(|| format!("open {dest}"))?;
         std::io::copy(&mut f, &mut h)
             .with_context(|| format!("read {dest}"))?;
         let got: String =
             h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        if got != want {
+        if got != *want {
             let _ = fs::remove_file(dest);
             bail!(
-                "{SOFTNPU_DENDRITE} in {} has sha256 {got}, its metadata says \
+                "{member} in {} has sha256 {got}, its metadata says \
                  {want}",
                 self.path
             );

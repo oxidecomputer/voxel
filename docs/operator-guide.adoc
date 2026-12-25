@@ -289,6 +289,20 @@ fetches the build that the repository's Omicron commit pins, but only if the
 repository was built with the same Dendrite. Otherwise it stops, because the
 rack would not be running what is in the repository.
 
+The P4 program on the emulated switch, sidecar-lite, has to match Dendrite, so
+Voxel uses the one packaged with the SoftNPU build. A Dendrite from before it
+packaged sidecar-lite gets the revision Voxel pins. To use another, set
+`SIDECAR_LITE_REV` to a commit built in CI, or `SIDECAR_LITE_DIR` to a directory
+with a locally built `scadm` and `libsidecar_lite.so`. The image name does not
+change with these, so remove an existing image first. All of this applies to
+images built from source as well.
+
+Voxel also needs a few Omicron source files, such as the scripts that install
+OPTE. It takes them from `extra/omicron-src.tar`, which has them as they were in
+the tree the repository was built from. For a repository without that file, it
+fetches them from GitHub at the repository's commit. Local changes to them are
+then missing, and a commit that is not on GitHub does not work.
+
 NOTE: Sled-agent detects the SoftNPU switch at startup as of Omicron
 `d41a8c3a`. In an older repository it supports only production switch hardware,
 and the scrimlets cannot run the switch role. For those, build a matching

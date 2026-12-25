@@ -217,9 +217,17 @@ impl Plan {
                 }
             );
             println!(
-                "         not from the repo: sidecar-lite, voxel-init, \
-                 omicron's OPTE install scripts (from GitHub)"
+                "         omicron source files: {}",
+                match t.omicron_src_sha() {
+                    Some(_) => "the repo's",
+                    None => "not in the repo; GitHub's at its omicron commit",
+                }
             );
+            println!(
+                "         sidecar-lite: the softnpu dendrite's, or voxel's \
+                 pin if it has none"
+            );
+            println!("         not from the repo: voxel-init");
         }
         println!("  [{}] image.cp = {}", mark(self.cp_selected), self.cp);
         let launch = match (self.rack_up, self.cp_selected) {
