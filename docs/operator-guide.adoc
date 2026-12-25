@@ -280,7 +280,8 @@ To build the image and bring up a rack on it in one go:
 pfexec voxel heading /path/to/repo.zip engage
 ----
 
-Both commands must run in the global zone, not in a topology zone.
+Both commands must run in the global zone, because they unpack the repository's
+host OS. To run the rack in a topology zone, see <<topology-zones>>.
 
 The switch zone in the repository has the Tofino build of Dendrite, so Voxel
 replaces it with a SoftNPU build. It takes the one the repository carries as
@@ -876,6 +877,7 @@ with 4 sleds per rack allocates the same guest memory as a single rack with 8
 sleds (see <<scaling>>). Ensure your host has sufficient RAM and storage before
 increasing the rack count.
 
+[[topology-zones]]
 == Topology Zones
 
 A host can also run several independent topologies side by side, each in its
@@ -911,6 +913,16 @@ another file). Then, in the zone:
 ----
 ssh root@<zone address>
 voxel heading <omicron sha> engage
+----
+
+Or do both from the global zone in one step, which creates the zone if there is
+none. This also works for a named builder in the zone, and is the way to run a
+TUF repository in a zone, since only the global zone can unpack its host OS:
+
+[source,sh]
+----
+pfexec voxel heading <omicron sha> engage --zone r1
+pfexec voxel heading /path/to/repo.zip engage --zone r1
 ----
 
 `/voxel` in the zone holds the voxel install, its config, and the

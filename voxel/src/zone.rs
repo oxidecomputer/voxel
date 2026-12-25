@@ -408,6 +408,51 @@ ipadm show-addr {vnic}/dhcp >/dev/null 2>&1 ||
         )
     }
 
+    /// voxel's build root in the zone, as a path in the global zone.
+    pub(crate) fn build_root(&self) -> Result<Utf8PathBuf> {
+        Ok(self.base_dir()?.join("work/.voxel/image-build"))
+    }
+
+    pub(crate) fn has_image(&self, image: &str) -> bool {
+        zfs::zfs_exists(&format!("{}/img/{image}", self.falcon_dataset()))
+    }
+
+    /// Copy `src` to `name` in the zone's workdir, unless it is there already.
+    /// Returns its path in the zone.
+    pub(crate) fn add_file(
+        &self,
+        src: &Utf8Path,
+        name: &str,
+    ) -> Result<Utf8PathBuf> {
+        let dst = self.base_dir()?.join("work").join(name);
+        if !dst.exists() {
+            let partial = Utf8PathBuf::from(format!("{dst}.partial"));
+            fs::copy(src, &partial)
+                .with_context(|| format!("copy {src} to {partial}"))?;
+            fs::rename(&partial, &dst)
+                .with_context(|| format!("rename {partial} to {dst}"))?;
+        }
+        Ok(Utf8Path::new(ZONE_WORKDIR).join(name))
+    }
+
+    /// Run the zone's voxel. `args` hold no shell metacharacters.
+    pub(crate) fn voxel(&self, args: &[&str]) -> Result<()> {
+        let dir = self.base_dir()?.join("work/.voxel/bin/voxel");
+        let exe = std::env::current_exe()?;
+        if fs::read(&dir).ok() != fs::read(&exe).ok() {
+            eprintln!(
+                "[voxel] note: {self} has a different voxel than this one; \
+                 to update it, remove {ZONE_WORKDIR}/.voxel/bin in the zone \
+                 and run this again"
+            );
+        }
+        self.zlogin_script(&format!(
+            "set -eu\n. {ZONE_WORKDIR}/.voxel/env\n\
+             exec voxel {} < /dev/null\n",
+            args.join(" ")
+        ))
+    }
+
     fn zlogin_script(&self, script: &str) -> Result<()> {
         let zone = self.zonename();
         let mut child = Command::new("zlogin")
@@ -422,7 +467,7 @@ ipadm show-addr {vnic}/dhcp >/dev/null 2>&1 ||
             .write_all(script.as_bytes())?;
         let st = child.wait()?;
         if !st.success() {
-            bail!("setup in zone {zone} failed ({st})");
+            bail!("a command in zone {zone} failed ({st})");
         }
         Ok(())
     }
@@ -527,6 +572,12 @@ exit 0
             bail!("zlogin {} failed ({st})", self.zonename());
         }
         Ok(())
+    }
+}
+
+impl std::fmt::Display for Zone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "zone {}", self.zonename())
     }
 }
 

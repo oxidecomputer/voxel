@@ -157,15 +157,22 @@ pub(crate) fn tuf_image(t: &crate::tufrepo::TufRepoSource) -> String {
     format!("voxel-cp-{}-tuf-{}", t.commit, t.content_id())
 }
 
-/// Lifting the host OS out of a TUF repo takes lofi and a pool import, which
-/// only the global zone can do.
-pub(crate) fn tuf_preflight() -> Result<()> {
+/// Whether the image build for `t` can get at the repo's host OS. Lifting it
+/// out of the repo takes lofi and a pool import, which only the global zone can
+/// do. In a topology zone it has to be there already, which
+/// `heading engage --zone` sees to.
+pub(crate) fn tuf_preflight(t: &crate::tufrepo::TufRepoSource) -> Result<()> {
+    if HostOs::new(t, &build_root()?).gz.exists() {
+        return Ok(());
+    }
     let out = Command::new("zonename").output().context("run zonename")?.stdout;
     let zone = String::from_utf8_lossy(&out).trim().to_string();
     if zone != "global" {
+        let name = zone.strip_prefix("voxel-").unwrap_or("<name>");
         bail!(
             "building an image from a TUF repo imports the repo's host OS \
-             pool, which only the global zone can do; this is zone {zone}"
+             pool, which only the global zone can do; from there, run \
+             `pfexec voxel heading <repo.zip> engage --zone {name}`"
         );
     }
     Ok(())
@@ -181,7 +188,7 @@ pub(crate) async fn create_from_tuf(
     external: Option<&voxel_config::External>,
     propolis_binary: Option<&str>,
 ) -> Result<()> {
-    tuf_preflight()?;
+    tuf_preflight(&t)?;
     eprintln!(
         "[voxel] TUF source {}: system version {}, omicron {}",
         t.path, t.system_version, t.commit
@@ -656,30 +663,20 @@ async fn create_cp_tuf(
     eprintln!("[voxel] extracted {n} measurement corpus artifacts");
 
     // --- 2. global-zone software from the host phase 2 payload ---------------
-    let host_cache = root.join(".tuf-host");
-    std::fs::create_dir_all(&host_cache)
-        .with_context(|| format!("mkdir {host_cache}"))?;
-    let key: String = t.host_sha().chars().take(12).collect();
-    let boot_image = host_cache.join(format!("boot-image-{key}.img"));
-    let phase1 = host_cache.join(format!("phase1-{key}.rom"));
-    if !boot_image.exists() || !phase1.exists() {
-        eprintln!("[voxel] extracting host artifacts -> {host_cache}");
-        let (b, r) = t.extract_host_artifacts(&boot_image, &phase1)?;
-        eprintln!("[voxel] host boot image {b} bytes, phase 1 rom {r} bytes");
-    }
-    let payload = host_cache.join(format!("phase2-{key}.img"));
-    if !payload.exists() {
-        crate::tufrepo::strip_boot_image_header(&boot_image, &payload)?;
-    }
-    stage_gz_from_phase2(
-        &payload,
-        &host_cache.join("mnt"),
-        &cargo_bay.join("gz"),
+    let host = lift_host_os(&t, &root)?;
+    // A copy, since the switch zone and maybe the sled-agent get replaced.
+    run(
+        Command::new("cp").args([
+            "-rp",
+            host.gz.as_str(),
+            cargo_bay.join("gz").as_str(),
+        ]),
+        "stage the host OS's /opt/oxide",
     )?;
 
     // Emulated-fleet firmware, so the SPs a launch flashes come from the same
     // release as the zones rather than from hand-staged files.
-    let fw_dir = root.join(format!(".tuf-fw/{key}"));
+    let fw_dir = root.join(format!(".tuf-fw/{}", host.key));
     let fw = t.extract_firmware_into(&fw_dir)?;
     eprintln!("[voxel] extracted SP/RoT firmware -> {fw_dir}");
 
@@ -688,9 +685,9 @@ async fn create_cp_tuf(
     let host_dir = cargo_bay.join("host");
     std::fs::create_dir_all(&host_dir)
         .with_context(|| format!("mkdir {host_dir}"))?;
-    std::fs::copy(&boot_image, host_dir.join("boot-image.img"))
+    std::fs::copy(&host.boot_image, host_dir.join("boot-image.img"))
         .context("stage host boot image")?;
-    std::fs::copy(&phase1, host_dir.join("phase1-gimlet.rom"))
+    std::fs::copy(&host.phase1, host_dir.join("phase1-gimlet.rom"))
         .context("stage host phase 1 rom")?;
 
     // The phase 2 sled-agent detects softnpu scrimlets at runtime, so this is
@@ -790,6 +787,59 @@ async fn create_cp_tuf(
         fw.gimlet, fw.sidecar, fw.rot_a, fw.bootleby
     );
     Ok(())
+}
+
+/// A TUF repo's host OS, unpacked under a build root.
+pub(crate) struct HostOs {
+    /// Names the files below, from the repo's host artifact.
+    key: String,
+    boot_image: Utf8PathBuf,
+    phase1: Utf8PathBuf,
+    /// The phase 2 /opt/oxide and the sled-agent SMF manifest.
+    gz: Utf8PathBuf,
+}
+
+impl HostOs {
+    fn new(t: &crate::tufrepo::TufRepoSource, build_root: &Utf8Path) -> Self {
+        let dir = build_root.join(".tuf-host");
+        let key: String = t.host_sha().chars().take(12).collect();
+        Self {
+            boot_image: dir.join(format!("boot-image-{key}.img")),
+            phase1: dir.join(format!("phase1-{key}.rom")),
+            gz: dir.join(format!("gz-{key}")),
+            key,
+        }
+    }
+}
+
+/// Unpack the repo's host OS under `build_root`, unless it already is. `gz` is
+/// moved into place last, so it exists only when the rest does. The build root
+/// may be a topology zone's, which cannot do this itself.
+pub(crate) fn lift_host_os(
+    t: &crate::tufrepo::TufRepoSource,
+    build_root: &Utf8Path,
+) -> Result<HostOs> {
+    let host = HostOs::new(t, build_root);
+    if host.gz.exists() {
+        return Ok(host);
+    }
+    // The pool is imported under a fixed name.
+    let _lock = crate::imagebuild::bake_lock()?;
+    let dir = host.gz.parent().context("the host OS cache has a parent")?;
+    std::fs::create_dir_all(dir).with_context(|| format!("mkdir {dir}"))?;
+    eprintln!("[voxel] extracting host artifacts -> {dir}");
+    let (b, r) = t.extract_host_artifacts(&host.boot_image, &host.phase1)?;
+    eprintln!("[voxel] host boot image {b} bytes, phase 1 rom {r} bytes");
+    let payload = dir.join(format!("phase2-{}.img", host.key));
+    crate::tufrepo::strip_boot_image_header(&host.boot_image, &payload)?;
+    let partial = crate::imagebuild::fresh_dir(
+        dir.join(format!("gz-{}.partial", host.key)),
+    )?;
+    stage_gz_from_phase2(&payload, &dir.join("mnt"), &partial)?;
+    std::fs::rename(&partial, &host.gz)
+        .with_context(|| format!("rename {partial} to {}", host.gz))?;
+    let _ = std::fs::remove_file(&payload);
+    Ok(host)
 }
 
 /// Mount the phase 2 pool read-only under `mnt` and copy its /opt/oxide plus

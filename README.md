@@ -76,7 +76,17 @@ contents, so a rebuilt repo gets a new image. The repo's switch zone has the
 Tofino build of dendrite, which voxel replaces with the SoftNPU build the repo
 carries in `extra/`. If a repo has none, voxel uses the one its omicron commit
 pins, but only when the repo was built with that same dendrite; otherwise it
-stops. This works only in the global zone, not in a topology zone.
+stops.
+
+To run several racks side by side, give each its own topology zone. This
+creates zone `voxel-r1` if there is none and does everything in it:
+
+```sh
+pfexec voxel heading out/releng/repo.zip engage --zone r1
+```
+
+It works for a commit or a named builder too. A TUF repo's host OS can only be
+unpacked in the global zone, so run this from there, not in the zone.
 
 ### Building the archive yourself
 

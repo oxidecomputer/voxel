@@ -260,6 +260,10 @@ enum HeadingCmd {
         /// Not for a TUF repo, which has no builder.
         #[arg(long)]
         force: bool,
+        /// Do it in this topology zone, creating it if need be (see `voxel
+        /// zone`). Run from the global zone.
+        #[arg(long, value_name = "NAME")]
+        zone: Option<String>,
     },
 }
 
@@ -954,6 +958,14 @@ async fn main() -> Result<(), Error> {
             };
             rack::cmd_launch(&load_config(&config_path)?, &cli.name, opts).await
         }
+        Cmd::Heading {
+            source,
+            engage: Some(HeadingCmd::Engage { force, zone: Some(zone) }),
+        } => heading::run_in_zone(
+            source,
+            *force,
+            &zone::Zone::new(zone, &zone::default_pool())?,
+        ),
         Cmd::Heading { source, engage } => {
             heading::run(heading::Opts {
                 config_path: &config_path,
@@ -962,7 +974,7 @@ async fn main() -> Result<(), Error> {
                 engage: engage.is_some(),
                 force: matches!(
                     engage,
-                    Some(HeadingCmd::Engage { force: true })
+                    Some(HeadingCmd::Engage { force: true, .. })
                 ),
             })
             .await
@@ -1277,7 +1289,10 @@ mod tests {
             cli.cmd,
             super::Cmd::Heading {
                 source: super::heading::Source::Builder(ref id),
-                engage: Some(super::HeadingCmd::Engage { force: false }),
+                engage: Some(super::HeadingCmd::Engage {
+                    force: false,
+                    zone: None
+                }),
             } if id == "5ce2b2c"
         ));
         let cli = super::Cli::try_parse_from([
@@ -1287,9 +1302,28 @@ mod tests {
         assert!(matches!(
             cli.cmd,
             super::Cmd::Heading {
-                engage: Some(super::HeadingCmd::Engage { force: true }),
+                engage: Some(super::HeadingCmd::Engage { force: true, .. }),
                 ..
             }
+        ));
+        let cli = super::Cli::try_parse_from([
+            "voxel",
+            "heading",
+            "./repo.zip",
+            "engage",
+            "--zone",
+            "r1",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.cmd,
+            super::Cmd::Heading {
+                source: super::heading::Source::Tuf(_),
+                engage: Some(super::HeadingCmd::Engage {
+                    force: false,
+                    zone: Some(ref zone),
+                }),
+            } if zone == "r1"
         ));
         let cli = super::Cli::try_parse_from(["voxel", "heading", "5ce2b2c"])
             .unwrap();

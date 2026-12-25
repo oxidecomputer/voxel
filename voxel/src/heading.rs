@@ -25,6 +25,10 @@
 //! A TUF repo needs no builder: its image is baked straight from its
 //! artifacts (see `cpbuild`), and named by its contents, so a rebuilt repo
 //! gets a new image.
+//!
+//! `engage --zone <name>` does it all in a topology zone (see `zone`), brought
+//! up if need be. The global zone's only other part is to unpack a TUF repo's
+//! host OS, which a zone cannot do.
 
 use crate::builder::Builder;
 use crate::commtest;
@@ -32,6 +36,7 @@ use crate::cpbuild;
 use crate::imagebuild;
 use crate::rack::{self, LaunchOpts};
 use crate::tufrepo::TufRepoSource;
+use crate::zone::Zone;
 use anyhow::{Context, Result, anyhow, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use voxel_config::{VoxelConfig, config as vcfg};
@@ -266,8 +271,10 @@ pub(crate) async fn run(o: Opts<'_>) -> Result<()> {
     if unsafe { libc::geteuid() } != 0 {
         bail!("engage needs root: `pfexec voxel heading {source} engage`");
     }
-    if !plan.cp_ready && matches!(plan.build, Build::Tuf(_)) {
-        cpbuild::tuf_preflight()?;
+    if !plan.cp_ready
+        && let Build::Tuf(t) = &plan.build
+    {
+        cpbuild::tuf_preflight(t)?;
     }
 
     // Image builds cd into image-build/; everything after them expects the
@@ -393,6 +400,41 @@ pub(crate) async fn run(o: Opts<'_>) -> Result<()> {
     )?;
     step(&arrived);
     Ok(())
+}
+
+/// `engage --zone`: the same heading, run by the voxel in topology zone `zone`.
+pub(crate) fn run_in_zone(
+    source: &Source,
+    force: bool,
+    zone: &Zone,
+) -> Result<()> {
+    if force && matches!(source, Source::Tuf(_)) {
+        bail!("--force is for a builder's checkout; a TUF repo has none");
+    }
+    // Before the zone goes up, so a bad repo fails first.
+    let repo = match source {
+        Source::Tuf(path) => Some(TufRepoSource::load(path)?),
+        Source::Builder(_) => None,
+    };
+    zone.up(None, None)?;
+    let arg = match &repo {
+        Some(t) => {
+            let image = cpbuild::tuf_image(t);
+            if !zone.has_image(&image) {
+                step(&format!("unpacking the repo's host OS for {zone}"));
+                cpbuild::lift_host_os(t, &zone.build_root()?)?;
+            }
+            step(&format!("copying the repo into {zone}"));
+            zone.add_file(&t.path, &format!("{image}.zip"))?.to_string()
+        }
+        None => source.to_string(),
+    };
+    step(&format!("continuing in {zone}"));
+    let mut args = vec!["heading", &arg, "engage"];
+    if force {
+        args.push("--force");
+    }
+    zone.voxel(&args)
 }
 
 fn step(what: &str) {
