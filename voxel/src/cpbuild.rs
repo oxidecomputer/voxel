@@ -517,8 +517,12 @@ pub(crate) async fn bake_cp(b: CpBake<'_>) -> Result<()> {
 
 const SIDECAR_FILES: [&str; 2] = ["scadm", "libsidecar_lite.so"];
 
-/// Where a softnpu dendrite zone carries the sidecar-lite its dpd works with.
-const DENDRITE_SIDECAR: &str = "root/opt/oxide/dendrite/sidecar-lite";
+/// Where a softnpu dendrite zone carries the sidecar-lite its dpd works with,
+/// in the order of `SIDECAR_FILES`.
+const DENDRITE_SIDECAR: [&str; 2] = [
+    "root/opt/oxide/dendrite/bin/scadm",
+    "root/opt/oxide/dendrite/sidecar-lite/libsidecar_lite.so",
+];
 
 /// Stage sidecar-lite's scadm + libsidecar_lite.so for the image. dpd writes
 /// table entries in the layout sidecar-lite defines, so the ones packaged with
@@ -590,9 +594,10 @@ fn extract_sidecar(dendrite: &Utf8Path, dest: &Utf8Path) -> Result<bool> {
     for entry in ar.entries().with_context(|| format!("read {dendrite}"))? {
         let mut entry = entry?;
         let path = entry.path()?.into_owned();
-        let Some(name) = SIDECAR_FILES
+        let Some((name, _)) = SIDECAR_FILES
             .into_iter()
-            .find(|f| path == Utf8Path::new(DENDRITE_SIDECAR).join(f))
+            .zip(DENDRITE_SIDECAR)
+            .find(|(_, src)| path == Utf8Path::new(src))
         else {
             continue;
         };
@@ -1308,15 +1313,18 @@ fn toolchain_bin(name: &str) -> Utf8PathBuf {
 mod tests {
     use super::*;
 
-    /// A softnpu dendrite zone with `files` in its sidecar-lite dir.
+    /// A softnpu dendrite zone with these of the `SIDECAR_FILES`.
     fn dendrite_with(path: &Utf8Path, files: &[&str]) {
         let gz = flate2::write::GzEncoder::new(
             std::fs::File::create(path).unwrap(),
             flate2::Compression::fast(),
         );
         let mut b = tar::Builder::new(gz);
-        let sidecar =
-            files.iter().map(|f| (format!("{DENDRITE_SIDECAR}/{f}"), *f));
+        let sidecar = SIDECAR_FILES
+            .into_iter()
+            .zip(DENDRITE_SIDECAR)
+            .filter(|(f, _)| files.contains(f))
+            .map(|(f, src)| (src.to_string(), f));
         for (name, data) in
             [(DPD.to_string(), "dpd")].into_iter().chain(sidecar)
         {
