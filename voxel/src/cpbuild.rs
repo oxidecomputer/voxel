@@ -13,9 +13,10 @@
 //! The repo's switch zone carries the tofino build of dendrite, so the softnpu
 //! build that releng ships beside the artifacts replaces it. For a repo without
 //! one, the prebuilt softnpu dendrite its omicron commit pins stands in, but
-//! only if the repo's own dendrite is the one that commit pins. Omicron's OPTE
-//! install scripts and sled config sources also come from the repo, or for a
-//! repo without them from GitHub at its commit. Only voxel's own agent is never
+//! only if the repo's own dendrite is the one that commit pins. OPTE comes from
+//! the host OS too. Omicron's prerequisites script and sled config sources also
+//! come from the repo, or for a repo without them from GitHub at its commit.
+//! Only voxel's own agent is never
 //! the repo's.
 //!
 //! In every mode sidecar-lite comes with the softnpu dendrite, see
@@ -162,7 +163,7 @@ pub(crate) fn tuf_image(t: &crate::tufrepo::TufRepoSource) -> String {
 /// do. In a topology zone it has to be there already, which
 /// `heading engage --zone` sees to.
 pub(crate) fn tuf_preflight(t: &crate::tufrepo::TufRepoSource) -> Result<()> {
-    if HostOs::new(t, &build_root()?).gz.exists() {
+    if HostOs::new(t, &build_root()?).phase2.exists() {
         return Ok(());
     }
     let out = Command::new("zonename").output().context("run zonename")?.stdout;
@@ -678,6 +679,14 @@ async fn create_cp_tuf(
         ]),
         "stage the host OS's /opt/oxide",
     )?;
+    run(
+        Command::new("cp").args([
+            "-rp",
+            host.opte.as_str(),
+            cargo_bay.join("opte").as_str(),
+        ]),
+        "stage the host OS's OPTE",
+    )?;
 
     // Emulated-fleet firmware, so the SPs a launch flashes come from the same
     // release as the zones rather than from hand-staged files.
@@ -719,15 +728,18 @@ async fn create_cp_tuf(
         eprintln!("[voxel] staged sled-agent from {pkg}");
     }
 
-    // --- 3. omicron's OPTE install scripts -----------------------------------
+    // --- 3. omicron's prerequisites script, with voxel's OPTE install --------
     let omicron_src = tuf_omicron_src(&t, &root, rev)?;
     let tools = cargo_bay.join("tools");
     std::fs::create_dir_all(&tools)
         .with_context(|| format!("mkdir {tools}"))?;
-    for name in RUNNER_TOOLS {
-        std::fs::copy(omicron_src.join("tools").join(name), tools.join(name))
-            .with_context(|| format!("stage tools/{name}"))?;
-    }
+    std::fs::copy(
+        omicron_src.join("tools").join(PREREQUISITES),
+        tools.join(PREREQUISITES),
+    )
+    .with_context(|| format!("stage tools/{PREREQUISITES}"))?;
+    std::fs::write(tools.join("install_opte.sh"), INSTALL_OPTE)
+        .context("stage tools/install_opte.sh")?;
 
     // --- 4. softnpu dendrite over the repo's ASIC switch zone ----------------
     let dendrite = tuf_softnpu_dendrite(
@@ -800,37 +812,44 @@ pub(crate) struct HostOs {
     key: String,
     boot_image: Utf8PathBuf,
     phase1: Utf8PathBuf,
+    /// Has the two below.
+    phase2: Utf8PathBuf,
     /// The phase 2 /opt/oxide and the sled-agent SMF manifest.
     gz: Utf8PathBuf,
+    /// The phase 2 `OPTE_FILES`.
+    opte: Utf8PathBuf,
 }
 
 impl HostOs {
     fn new(t: &crate::tufrepo::TufRepoSource, build_root: &Utf8Path) -> Self {
         let dir = build_root.join(".tuf-host");
         let key: String = t.host_sha().chars().take(12).collect();
+        let phase2 = dir.join(format!("phase2-{key}"));
         Self {
             boot_image: dir.join(format!("boot-image-{key}.img")),
             phase1: dir.join(format!("phase1-{key}.rom")),
-            gz: dir.join(format!("gz-{key}")),
+            gz: phase2.join("gz"),
+            opte: phase2.join("opte"),
+            phase2,
             key,
         }
     }
 }
 
-/// Unpack the repo's host OS under `build_root`, unless it already is. `gz` is
-/// moved into place last, so it exists only when the rest does. The build root
+/// Unpack the repo's host OS under `build_root`, unless it already is. `phase2`
+/// is moved into place last, so it exists only when the rest does. The build root
 /// may be a topology zone's, which cannot do this itself.
 pub(crate) fn lift_host_os(
     t: &crate::tufrepo::TufRepoSource,
     build_root: &Utf8Path,
 ) -> Result<HostOs> {
     let host = HostOs::new(t, build_root);
-    if host.gz.exists() {
+    if host.phase2.exists() {
         return Ok(host);
     }
     // The pool is imported under a fixed name.
     let _lock = crate::imagebuild::bake_lock()?;
-    let dir = host.gz.parent().context("the host OS cache has a parent")?;
+    let dir = host.phase2.parent().context("the host OS cache has a parent")?;
     std::fs::create_dir_all(dir).with_context(|| format!("mkdir {dir}"))?;
     eprintln!("[voxel] extracting host artifacts -> {dir}");
     let (b, r) = t.extract_host_artifacts(&host.boot_image, &host.phase1)?;
@@ -838,21 +857,48 @@ pub(crate) fn lift_host_os(
     let payload = dir.join(format!("phase2-{}.img", host.key));
     crate::tufrepo::strip_boot_image_header(&host.boot_image, &payload)?;
     let partial = crate::imagebuild::fresh_dir(
-        dir.join(format!("gz-{}.partial", host.key)),
+        dir.join(format!("phase2-{}.partial", host.key)),
     )?;
-    stage_gz_from_phase2(&payload, &dir.join("mnt"), &partial)?;
-    std::fs::rename(&partial, &host.gz)
-        .with_context(|| format!("rename {partial} to {}", host.gz))?;
+    stage_from_phase2(
+        &payload,
+        &dir.join("mnt"),
+        &partial.join("gz"),
+        Some(&partial.join("opte")),
+    )?;
+    std::fs::rename(&partial, &host.phase2)
+        .with_context(|| format!("rename {partial} to {}", host.phase2))?;
     let _ = std::fs::remove_file(&payload);
     Ok(host)
 }
 
+/// OPTE's kernel driver, relative to the root of the host OS. The rest of OPTE,
+/// opteadm, is in /opt/oxide.
+const OPTE_FILES: [&str; 3] = [
+    "kernel/drv/amd64/xde",
+    "kernel/drv/xde.conf",
+    "usr/lib/devfsadm/linkmod/SUNW_xde_link.so",
+];
+
+/// Copy the `OPTE_FILES` under `root` to the same paths under `dest`.
+fn copy_opte(root: &Utf8Path, dest: &Utf8Path) -> Result<()> {
+    for file in OPTE_FILES {
+        let to = dest.join(file);
+        let dir = to.parent().context("an OPTE file has a parent")?;
+        std::fs::create_dir_all(dir).with_context(|| format!("mkdir {dir}"))?;
+        std::fs::copy(root.join(file), &to)
+            .with_context(|| format!("copy the host OS's /{file}"))?;
+    }
+    Ok(())
+}
+
 /// Mount the phase 2 pool read-only under `mnt` and copy its /opt/oxide plus
-/// the sled-agent SMF manifest into `dest`. Runs under pfexec.
-pub(crate) fn stage_gz_from_phase2(
+/// the sled-agent SMF manifest into `dest`, and its OPTE driver into `opte` if
+/// given. Runs under pfexec.
+pub(crate) fn stage_from_phase2(
     payload: &Utf8Path,
     mnt: &Utf8Path,
     dest: &Utf8Path,
+    opte: Option<&Utf8Path>,
 ) -> Result<()> {
     const POOL: &str = "voxeltuf";
     std::fs::create_dir_all(dest).with_context(|| format!("mkdir {dest}"))?;
@@ -948,7 +994,7 @@ pub(crate) fn stage_gz_from_phase2(
             dest.join("sled-agent.xml"),
         )
         .context("copy sled-agent SMF manifest")?;
-        Ok(())
+        opte.map_or(Ok(()), |opte| copy_opte(&mnt.join("ramdisk"), opte))
     })();
     let _ = Command::new("umount").arg(mnt.join("ramdisk")).output();
     let _ = Command::new("zpool").args(["export", POOL]).output();
@@ -990,13 +1036,12 @@ fn raw_cache(build_root: &Utf8Path, sha: &str) -> Utf8PathBuf {
     build_root.join(format!(".omicron-raw/{sha}"))
 }
 
-/// The prerequisites script and the sibling tools files it needs.
-const RUNNER_TOOLS: [&str; 4] = [
-    "install_runner_prerequisites.sh",
-    "install_opte.sh",
-    "opte_version",
-    "opte_version_override",
-];
+/// Omicron's script to install what a sled needs. It runs the `install_opte.sh`
+/// next to it.
+const PREREQUISITES: &str = "install_runner_prerequisites.sh";
+
+/// Stands in for omicron's `install_opte.sh`, to install the `OPTE_FILES`.
+const INSTALL_OPTE: &str = include_str!("install_opte.sh");
 
 /// The sources `schema_from_checkout` reads the sled config schema from.
 const SCHEMA_SOURCES: [&str; 2] =
@@ -1010,9 +1055,7 @@ fn tuf_omicron_src(
     build_root: &Utf8Path,
     rev: &str,
 ) -> Result<Utf8PathBuf> {
-    let files = RUNNER_TOOLS
-        .iter()
-        .map(|f| format!("tools/{f}"))
+    let files = std::iter::once(format!("tools/{PREREQUISITES}"))
         .chain(SCHEMA_SOURCES.iter().map(|f| f.to_string()));
     let Some(sha) = t.omicron_src_sha() else {
         eprintln!(
@@ -1334,6 +1377,29 @@ mod tests {
             b.append_data(&mut h, name, data.as_bytes()).unwrap();
         }
         b.into_inner().unwrap().finish().unwrap();
+    }
+
+    #[test]
+    fn opte_from_host_os() {
+        let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
+            .unwrap()
+            .join(format!("voxel-host-opte-{}", std::process::id()));
+        let (root, dest) = (dir.join("root"), dir.join("opte"));
+        for file in OPTE_FILES {
+            // The bake's install script has to know about each one.
+            assert!(INSTALL_OPTE.contains(file), "{file}");
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), file).unwrap();
+        }
+        copy_opte(&root, &dest).unwrap();
+        for file in OPTE_FILES {
+            assert_eq!(std::fs::read_to_string(dest.join(file)).unwrap(), file);
+        }
+
+        std::fs::remove_file(root.join(OPTE_FILES[0])).unwrap();
+        let err = copy_opte(&root, &dest).unwrap_err().to_string();
+        assert!(err.contains(OPTE_FILES[0]), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

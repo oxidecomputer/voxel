@@ -410,10 +410,11 @@ fn stage_host_os(name: &str, node: &str, slot: &str) -> anyhow::Result<()> {
     }
     let gz = bay.join("gz");
     let _ = std::fs::remove_dir_all(&gz);
-    crate::cpbuild::stage_gz_from_phase2(
+    crate::cpbuild::stage_from_phase2(
         &payload,
         &cache.join(format!("mnt-{node}")),
         &gz,
+        None,
     )?;
     crate::cpbuild::recompose_lifted_gz(&gz)?;
     std::fs::write(&stamp, &sha).with_context(|| format!("write {stamp}"))?;
