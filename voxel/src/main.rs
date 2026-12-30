@@ -97,8 +97,9 @@ enum Cmd {
         /// `sp-emu` instead of `sp-sim`. Rack setup goes through wicketd's
         /// commission API as on every launch.
         ///
-        /// Firmware comes from the image's own TUF repo (`image create
-        /// --from-tuf`), so an --emu rack runs the release it reports.
+        /// Firmware comes with the image: `image create --from-tuf` takes it
+        /// from the TUF repo, and a source build downloads what its Omicron
+        /// commit pins.
         #[arg(long)]
         emu: bool,
         /// Let sled-agent initialize the rack itself from a staged

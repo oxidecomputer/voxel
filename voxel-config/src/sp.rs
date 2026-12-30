@@ -134,7 +134,7 @@ impl Sp {
         }
     }
 
-    /// Whether a `[sp].emu` selector names this SP: `"sidecar"`, or `"g{index}"`
+    /// Whether a selector names this SP: `"sidecar"`, or `"g{index}"`
     /// (the global gimlet index).
     pub fn matches_selector(&self, sel: &str) -> bool {
         match self.role {
@@ -146,7 +146,7 @@ impl Sp {
         }
     }
 
-    /// This SP's `[sp].emu` selector form: `"sidecar"` or `"g{index}"`.
+    /// This SP's selector form: `"sidecar"` or `"g{index}"`.
     pub fn selector(&self) -> String {
         match self.role {
             SpRole::Sidecar => "sidecar".to_string(),
