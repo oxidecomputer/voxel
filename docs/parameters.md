@@ -118,16 +118,18 @@ while every value is the default.
 
 ## [sp]
 
-SP emulation. Empty `emu` runs every SP on `sp-sim` (default behavior).
+By default, `voxel launch` uses `sp-sim` for every SP in the rack. Pass
+`--emu` to use `sp-emu` for all SPs. Images built with `--from-tuf` require
+`--emu`.
+
+The settings below let you override the paths to `sp-emu` and `faux-mgs`.
+Firmware comes from the image unless you pass `--sp-firmware <dir>` to
+`voxel launch`. See "Emulated SPs and RoTs" in the README for details.
 
 | Key | Type | Default | Notes |
 |-----|------|---------|-------|
-| `emu` | list | `[]` | SPs to back with `sp-emu`. Selectors: `"sidecar"`, `"g{index}"`. |
-| `emu_bin` | string | unset | Path to the `sp-emu` binary. Required when `emu` is non-empty. |
-| `sidecar_image` | string | unset | Hubris `.zip` for the sidecar SP (`sidecar-c-emu`). Required when `"sidecar"` in `emu`. |
-| `gimlet_image` | string | unset | Hubris `.zip` for gimlet SPs (`gimlet-c`). Required when any `"g{index}"` in `emu`. |
-| `rot_image` | string | unset | RoT firmware (`oxide-rot-1`) for the sidecar sprot bridge. Optional. |
-| `faux_mgs` | string | unset | Path to `faux-mgs`. Needed for `voxel sp` operator commands. |
+| `emu_bin` | string | `sp-emu` on `PATH`, else a pinned build | Path to the `sp-emu` binary. The pinned build is downloaded to `~/.cache/voxel/bins`. |
+| `faux_mgs` | string | `faux-mgs` on `PATH`, else a pinned build | Path to `faux-mgs`, which the `voxel sp` operator commands use. Downloaded like `sp-emu`. |
 
 ## Minimal example
 

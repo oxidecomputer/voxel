@@ -279,63 +279,87 @@ Notes:
 - A manually plumbed fake network (`fake_external0` etc.) can coexist because
   voxel's link names are distinct, and `$EXT_INTERFACE` always wins.
 
-## Emulated SPs and RoTs (sp-emu, optional)
+## Emulated SPs and RoTs (`sp-emu`, optional)
 
-By default voxel backs each SP with omicron's `sp-sim`. To run real SP and RoT
-firmware, voxel uses [sp-emu], which boots unmodified Hubris on emulated
+By default Voxel backs each SP with Omicron's `sp-sim`. To run real SP and RoT
+firmware, Voxel uses [`sp-emu`], which boots unmodified Hubris on emulated
 STM32H7 and LPC55 cores.
 
-1. Build sp-emu:
+1. Build a control plane image, either from an Omicron commit or from a TUF
+   repo, and configure Voxel to use it:
 
    ```
-   git clone git@github.com:oxidecomputer/sp-emu.git
-   cd sp-emu && cargo build --release        # produces target/release/sp-emu
+   pfexec voxel image create                          # from source
+   pfexec voxel image create --from-tuf <repo.zip>    # or from a TUF repo
+   voxel config set image.cp <image name it printed>
    ```
 
-2. Point voxel at it in `voxel.toml`:
-
-   ```toml
-   [sp]
-   emu = ["sidecar", "g0", "g1", "g2"]   # SPs running real firmware
-   emu_bin = "/path/to/sp-emu/target/release/sp-emu"
-   faux_mgs = "/path/to/faux-mgs"        # optional, for `voxel sp` operator commands
-   ```
-
-3. Launch the emulated fleet:
+2. Launch the emulated fleet:
 
    ```
-   voxel launch --emu
+   pfexec voxel launch --emu
    ```
 
-   `--emu` runs stock SP and RoT firmware behind MGS. Rack setup goes
-   through wicketd's commission API on every
-   launch, `--emu` or not; `launch --init-rss` is the sp-sim-only shortcut
-   that stages a config-rss.toml for sled-agent to initialize the rack
-   itself.
+`--emu` emulates every SP in the rack: the sidecar and all of the sleds.
+`sp-emu` runs on the host, not in the image, as the SMF service
+`svc:/oxide/voxel-sp-emu`.
 
-The firmware itself comes from the image's own TUF repo: `image create
---from-tuf` extracts the gimlet and sidecar SP archives, the RoT slot A image
-and the RoT bootloader, and stamps their location on the image, so a rack
-cannot boot firmware that disagrees with the release it reports.
+Rack setup goes through wicketd's commission API on every launch, `--emu` or
+not; `launch --init-rss` is the `sp-sim`-only shortcut that stages a
+`config-rss.toml` for sled-agent to initialize the rack itself.
 
-To boot *different* firmware - which is how you give a firmware update
-something to do, or test a hubris change, name the images in `[sp]` and they
-win over the image's own:
+### Firmware
+
+You don't need to find SP and RoT images yourself. `image create` gets the ones
+that match the image's Omicron:
+
+- With `--from-tuf`, it extracts them from the TUF repo.
+- From source, it downloads the images that the Omicron commit pins. RoT and
+  bootloader images come from permslip staging, Oxide's internal firmware
+  signing service. SP images come from the pinned Hubris release on GitHub, or
+  from permslip for older commits. If the download fails, the build prints a
+  warning and continues, and `launch --emu` then needs `--sp-firmware`.
+
+The firmware stays on the host, under `image-build/` in the workdir, and the
+image records its location. Keep that directory for as long as you use the
+image. To find it:
+
+```
+zfs get -H -o value voxel:tuf-fw <falcon.dataset>/img/<image name>
+```
+
+To boot *different* firmware, for example to test a Hubris change or give a
+firmware update something to do, pass a directory of images for that launch:
+
+```
+pfexec voxel launch --emu --sp-firmware <dir>
+```
+
+The files in it must have these names:
+
+| File | Contents |
+|------|----------|
+| `sp-gimlet-c.zip` | Gimlet SP image |
+| `sp-sidecar-c.zip` | Sidecar SP image |
+| `rot-a.zip` | RoT slot A image |
+| `bootleby.zip` | RoT bootloader. Optional; without it, RoT secure boot is off. |
+
+### Using your own `sp-emu` or `faux-mgs`
+
+Voxel runs the `sp-emu` and `faux-mgs` (used by the `voxel sp` commands) that it
+finds on `PATH`, or else downloads pinned builds to `~/.cache/voxel/bins`. To
+use other builds, such as when working on `sp-emu` itself, set either path in
+`voxel.toml`:
 
 ```toml
 [sp]
-gimlet_image  = "/path/to/hubris/.../build-gimlet-image-c.zip"
-sidecar_image = "/path/to/hubris/.../build-sidecar-image-c.zip"
-rot_image     = "/path/to/rot-bart-a.zip"
-bootleby_image = "/path/to/bootleby-bart.zip"
+emu_bin = "/path/to/sp-emu/target/release/sp-emu"
+faux_mgs = "/path/to/faux-mgs"
 ```
 
-When you build a cp image, voxel bakes the sp-emu binary into it, so a launched
-rack is self-contained and `emu_bin` can be left unset at launch. Setting
-`emu_bin` at launch stages it on the fly instead, which is useful for iterating
-on sp-emu without rebaking.
+`voxel sp ready` shows which binaries the next launch will use.
 
 [omicron]: https://github.com/oxidecomputer/omicron
 [falcon]: https://github.com/oxidecomputer/falcon
 [how-to-run external networking]: https://github.com/oxidecomputer/omicron/blob/main/docs/how-to-run.adoc#external-networking
-[sp-emu]: https://github.com/oxidecomputer/sp-emu
+[`sp-emu`]: https://github.com/oxidecomputer/sp-emu

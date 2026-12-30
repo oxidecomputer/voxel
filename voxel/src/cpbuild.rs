@@ -646,13 +646,10 @@ async fn create_cp_tuf(
 
     println!("built image {image_name}");
     println!(
-        "\nthe image carries this release's emulated-fleet firmware and launch \
-         uses it automatically.\n[sp] paths are only a fallback, for an image \
-         built without --from-tuf:\n\
-         gimlet_image = \"{}\"\n\
-         sidecar_image = \"{}\"\n\
-         rot_image = \"{}\"\n\
-         bootleby_image = \"{}\"",
+        "\n`voxel launch --emu` boots this release's SP and RoT firmware \
+         automatically:\n  {}\n  {}\n  {}\n  {}\n\
+         to boot different firmware, pass --sp-firmware a directory with \
+         files of the same names",
         fw.gimlet, fw.sidecar, fw.rot_a, fw.bootleby
     );
     Ok(())
