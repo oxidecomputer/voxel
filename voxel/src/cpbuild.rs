@@ -748,6 +748,7 @@ async fn create_cp_tuf(
         rev,
         &cargo_bay.join("gz/switch.tar.gz"),
     )?;
+    record_dendrite(&root, &cargo_bay.join("gz/switch.tar.gz"), &dendrite)?;
     let scrimlets = [0usize, num_gimlets.saturating_sub(1)];
     let fleet = voxel_config::sp::SpFleet::sim(num_gimlets);
     let mgs_config = voxel_config::mgs::switch_config(0, &fleet, &scrimlets);
@@ -788,7 +789,6 @@ async fn create_cp_tuf(
             (crate::topo::PROP_DISKS, disks.as_str()),
             (crate::topo::PROP_TUF_VERSION, &t.system_version),
             (crate::topo::PROP_TUF_FW, fw_dir.as_str()),
-            (crate::topo::PROP_TUF_DENDRITE, dendrite.as_str()),
         ],
     )?;
 
@@ -1003,20 +1003,29 @@ pub(crate) fn stage_from_phase2(
 }
 
 /// Replace the tofino dendrite in the switch zone of global-zone software
-/// lifted from a phase 2 (`gz`) with the softnpu build that release pins. The
-/// release commit is read from the sled-agent VERSION file
-/// (`<version>+git<sha>`).
+/// lifted from a phase 2 (`gz`). For the switch zone of a repo an image was
+/// baked from, that is with the softnpu build the image has. For any other it is
+/// with the one that release pins, whose commit is read from the sled-agent
+/// VERSION file (`<version>+git<sha>`).
 pub(crate) fn recompose_lifted_gz(gz: &Utf8Path) -> Result<()> {
-    let version = std::fs::read_to_string(gz.join("sled-agent/VERSION"))
-        .context("read the lifted sled-agent VERSION")?;
-    let commit = version
-        .trim()
-        .rsplit_once("+git")
-        .map(|(_, sha)| sha)
-        .with_context(|| format!("no commit in version {version:?}"))?;
     let root = build_root()?;
-    let manifest = fetch_omicron_raw(&root, commit, "package-manifest.toml")?;
-    let dendrite = fetch_dendrite(&root, &manifest, "dendrite-softnpu")?;
+    let switch = gz.join("switch.tar.gz");
+    let dendrite = match recorded_dendrite(&root, &switch)? {
+        Some(dendrite) => dendrite,
+        None => {
+            let version =
+                std::fs::read_to_string(gz.join("sled-agent/VERSION"))
+                    .context("read the lifted sled-agent VERSION")?;
+            let commit = version
+                .trim()
+                .rsplit_once("+git")
+                .map(|(_, sha)| sha)
+                .with_context(|| format!("no commit in version {version:?}"))?;
+            let manifest =
+                fetch_omicron_raw(&root, commit, "package-manifest.toml")?;
+            fetch_dendrite(&root, &manifest, "dendrite-softnpu")?
+        }
+    };
     // Baked default. The switch enforcer installs the launch's config.
     let n = num_gimlets();
     let mgs_config = voxel_config::mgs::switch_config(
@@ -1024,7 +1033,7 @@ pub(crate) fn recompose_lifted_gz(gz: &Utf8Path) -> Result<()> {
         &voxel_config::sp::SpFleet::sim(n),
         &[0, n.saturating_sub(1)],
     );
-    recompose_switch_zone(&gz.join("switch.tar.gz"), &dendrite, &mgs_config)
+    recompose_switch_zone(&switch, &dendrite, &mgs_config)
 }
 
 const OMICRON_RAW_URL: &str =
@@ -1154,6 +1163,49 @@ fn tuf_softnpu_dendrite(
          dendrite its omicron commit pins"
     );
     fetch_dendrite(build_root, &manifest, "dendrite-softnpu")
+}
+
+/// Where the softnpu dendrite that goes with a repo's `switch` zone is recorded.
+/// The zone has to be as the repo ships it, not recomposed.
+fn dendrite_record(
+    build_root: &Utf8Path,
+    switch: &Utf8Path,
+) -> Result<Utf8PathBuf> {
+    use sha2::{Digest, Sha256};
+    let mut f = std::fs::File::open(switch)
+        .with_context(|| format!("open {switch}"))?;
+    let mut h = Sha256::new();
+    std::io::copy(&mut f, &mut h).with_context(|| format!("read {switch}"))?;
+    let sha: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Ok(build_root.join(format!(".tuf-dendrite/for-switch-{sha}")))
+}
+
+/// Record that `dendrite` goes with the repo's `switch` zone, for when a sled
+/// that powers on gets that zone from its boot M.2 again.
+fn record_dendrite(
+    build_root: &Utf8Path,
+    switch: &Utf8Path,
+    dendrite: &Utf8Path,
+) -> Result<()> {
+    let record = dendrite_record(build_root, switch)?;
+    let dir = record.parent().context("the record has a parent")?;
+    std::fs::create_dir_all(dir).with_context(|| format!("mkdir {dir}"))?;
+    std::fs::write(&record, dendrite.as_str())
+        .with_context(|| format!("write {record}"))
+}
+
+/// The dendrite recorded for the repo's `switch` zone, if there is one.
+fn recorded_dendrite(
+    build_root: &Utf8Path,
+    switch: &Utf8Path,
+) -> Result<Option<Utf8PathBuf>> {
+    let record = dendrite_record(build_root, switch)?;
+    if !record.exists() {
+        return Ok(None);
+    }
+    let path = std::fs::read_to_string(&record)
+        .with_context(|| format!("read {record}"))?;
+    Ok(Some(path.into()))
 }
 
 /// The sha256 of one regular file in a tar.gz.
@@ -1377,6 +1429,25 @@ mod tests {
             b.append_data(&mut h, name, data.as_bytes()).unwrap();
         }
         b.into_inner().unwrap().finish().unwrap();
+    }
+
+    #[test]
+    fn dendrite_recorded_per_switch_zone() {
+        let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
+            .unwrap()
+            .join(format!("voxel-dendrite-record-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (ours, other) = (dir.join("ours"), dir.join("other"));
+        std::fs::write(&ours, "ours").unwrap();
+        std::fs::write(&other, "other").unwrap();
+        let dendrite = dir.join("dendrite.tar.gz");
+
+        assert_eq!(recorded_dendrite(&dir, &ours).unwrap(), None);
+        record_dendrite(&dir, &ours, &dendrite).unwrap();
+        assert_eq!(recorded_dendrite(&dir, &ours).unwrap(), Some(dendrite));
+        // Another release's switch zone does not get this one's dendrite.
+        assert_eq!(recorded_dendrite(&dir, &other).unwrap(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
