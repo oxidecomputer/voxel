@@ -221,15 +221,13 @@ impl SpFleet {
     /// Identity-bearing fields (serial, device-id seed, MGS ports, fake-interface)
     /// derive from the **global** index so they stay aligned with the sled's
     /// SMBIOS serial + sprockets identity (which `voxel` keys off the global
-    /// index). The `ignition-target` instead uses the gimlet's **position within
-    /// this fleet**, so each rack gets a clean target permutation that can't
-    /// collide with the sidecar's target (1). With `indices = 0..n` this is
-    /// byte-identical to the old single-rack fleet.
+    /// index). The `ignition-target` instead uses the SP's **position within this
+    /// fleet**, because `sp-sim` numbers its targets that way and cannot be told
+    /// otherwise: sidecars from 0, then gimlets.
     pub fn for_gimlets(gimlet_indices: &[usize], backend: SpBackend) -> Self {
-        let n = gimlet_indices.len();
-        let mut sps = Vec::with_capacity(n + 1);
+        let mut sps = Vec::with_capacity(gimlet_indices.len() + 1);
 
-        // Sidecar SP: base 33300 / ereport 44400, fake-switch0, ignition 1.
+        // Sidecar SP: base 33300 / ereport 44400, fake-switch0, ignition 0.
         sps.push(Sp {
             role: SpRole::Sidecar,
             serial: SIDECAR_SERIAL.to_string(),
@@ -240,7 +238,7 @@ impl SpFleet {
             ereport_base: EREPORT_BASE,
             mgs_host: backend.mgs_host(),
             fake_interface: "fake-switch0".to_string(),
-            ignition_target: 1,
+            ignition_target: 0,
             backend: backend.clone(),
         });
 
@@ -261,7 +259,7 @@ impl SpFleet {
                 ereport_base: EREPORT_BASE + PORT_STRIDE * (i as u16 + 1),
                 mgs_host: backend.mgs_host(),
                 fake_interface: format!("fake-sled{i}"),
-                ignition_target: ((pos + 2) % (n + 1)) as u8,
+                ignition_target: (pos + 1) as u8,
                 backend: backend.clone(),
             });
         }
@@ -427,12 +425,34 @@ mod tests {
             g[0].mgs_location(),
             "{ switch0 = [\"sled\", 3], switch1 = [\"sled\", 3] }"
         );
-        // ignition-target is a per-rack permutation (pos+2 mod n+1): 2,3,0 - and
-        // never collides with the sidecar's target (1).
-        assert_eq!(f.sidecar().ignition_target, 1);
+        // ignition-target follows the position within the rack, not the global
+        // index.
+        assert_eq!(f.sidecar().ignition_target, 0);
         let targets: Vec<u8> = g.iter().map(|s| s.ignition_target).collect();
-        assert_eq!(targets, vec![2, 3, 0]);
-        assert!(!targets.contains(&1));
+        assert_eq!(targets, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn ignition_targets_match_sp_sim_numbering() {
+        // sp-sim numbers targets by position in its config: every sidecar, then
+        // every gimlet. Read the order back from the rendered config, so an
+        // ignition command reaches the SP that MGS means.
+        for indices in [&[0, 1, 2, 3][..], &[3, 4, 5]] {
+            let f = SpFleet::for_gimlets(indices, SpBackend::Sim);
+            let v: toml::Value = toml::from_str(&f.sp_sim_config()).unwrap();
+            let sp_sim_order: Vec<&str> = ["sidecar", "gimlet"]
+                .iter()
+                .flat_map(|k| v["simulated_sps"][k].as_array().unwrap())
+                .map(|sp| sp["serial_number"].as_str().unwrap())
+                .collect();
+            assert_eq!(sp_sim_order.len(), f.sps.len());
+            for sp in &f.sps {
+                assert_eq!(
+                    sp_sim_order[usize::from(sp.ignition_target)],
+                    sp.serial
+                );
+            }
+        }
     }
 
     #[test]

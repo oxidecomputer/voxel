@@ -16,9 +16,9 @@
 //! list grow with `num_sleds`). The port scheme matches [`crate::sp`]: the switch
 //! binds `33300`/`44400`, sled `i` binds `333{i+1}0`/`444{i+1}0`. The two
 //! `[[switch.location.description]]` entries' `local_sled` are the scrimlet sled
-//! indices (where switch0/switch1's MGS run). `ignition-target` is `1` for the
-//! switch and `(i+2) mod (num_sleds+1)` for sled `i` - a unique id per port that
-//! reproduces the original a4x2 4-sled values exactly (regression-locked below).
+//! indices (where switch0/switch1's MGS run). `ignition-target` is `0` for the
+//! switch, then `1` upwards for the sleds in order, matching `sp-sim`'s fixed
+//! numbering. The 4-sled config is regression-locked below.
 
 use crate::sp::SpFleet;
 use std::fmt::Write as _;
@@ -310,7 +310,7 @@ kind = "simulated"
 fake-interface = "fake-switch0"
 addr = "[::1]:33300"
 ereport-addr = "[::1]:44400"
-ignition-target = 1
+ignition-target = 0
 location = { switch0 = ["switch", 0], switch1 = ["switch", 1] }
 
 [[switch.port]]
@@ -318,7 +318,7 @@ kind = "simulated"
 fake-interface = "fake-sled0"
 addr = "[::1]:33310"
 ereport-addr = "[::1]:44410"
-ignition-target = 2
+ignition-target = 1
 location = { switch0 = ["sled", 0], switch1 = ["sled", 0] }
 
 [[switch.port]]
@@ -326,7 +326,7 @@ kind = "simulated"
 fake-interface = "fake-sled1"
 addr = "[::1]:33320"
 ereport-addr = "[::1]:44420"
-ignition-target = 3
+ignition-target = 2
 location = { switch0 = ["sled", 1], switch1 = ["sled", 1] }
 
 [[switch.port]]
@@ -334,7 +334,7 @@ kind = "simulated"
 fake-interface = "fake-sled2"
 addr = "[::1]:33330"
 ereport-addr = "[::1]:44430"
-ignition-target = 4
+ignition-target = 3
 location = { switch0 = ["sled", 2], switch1 = ["sled", 2] }
 
 [[switch.port]]
@@ -342,7 +342,7 @@ kind = "simulated"
 fake-interface = "fake-sled3"
 addr = "[::1]:33340"
 ereport-addr = "[::1]:44440"
-ignition-target = 0
+ignition-target = 4
 location = { switch0 = ["sled", 3], switch1 = ["sled", 3] }
 
 [log]
@@ -360,8 +360,7 @@ mode = "stderr-terminal"
 
     #[test]
     fn four_sled_switch0_is_byte_exact_to_reference() {
-        // The generator must reproduce the live-validated 4-sled config exactly -
-        // the default `sim` fleet keeps MGS on loopback, so nothing changes.
+        // The generator must reproduce the live-validated 4-sled config exactly.
         assert_eq!(
             switch_config(0, &SpFleet::sim(4), &[0, 3]),
             REFERENCE_4SLED
@@ -429,7 +428,7 @@ mode = "stderr-terminal"
         // switch1 runs on the 2nd scrimlet (sled 5).
         let descs = v["switch"]["location"]["description"].as_array().unwrap();
         assert_eq!(descs[1]["local_sled"].as_integer(), Some(5));
-        // sled5's ports follow the scheme (33360/44460), ignition (5+2)%7 = 0.
+        // sled5's ports follow the scheme (33360/44460).
         assert!(s.contains("addr = \"[::1]:33360\""));
         assert!(s.contains("fake-interface = \"fake-sled5\""));
     }
