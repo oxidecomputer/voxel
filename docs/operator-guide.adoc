@@ -268,13 +268,48 @@ pfexec voxel image create --from-tuf /path/to/repo.zip
 ----
 
 This extracts the pre-built zones directly from the release artifacts and is
-significantly faster. The TUF repository must be from the same exact Omicron
-commit in `Cargo.toml`.
+significantly faster. The image is named `voxel-cp-<commit>-tuf-<id>`, where
+`<id>` identifies the repository's contents. Voxel's generated rack
+configuration tracks the Omicron commit in `Cargo.toml`, and Voxel says so if
+the repository is from a different one.
 
-WARNING: The TUF repository's phase-2 sled-agent targets production switch
-hardware. The command above builds a usable Voxel image, but its scrimlet sleds
-cannot run the SoftNPU switch role. To enable SoftNPU scrimlets, build a matching
-sled-agent package from the same public Omicron commit on Helios:
+To build the image and bring up a rack on it in one go:
+
+[source,sh]
+----
+pfexec voxel heading /path/to/repo.zip engage
+----
+
+Both commands must run in the global zone, because they unpack the repository's
+host OS. To run the rack in a topology zone, see <<topology-zones>>.
+
+The switch zone in the repository has the Tofino build of Dendrite, so Voxel
+replaces it with a SoftNPU build. It takes the one the repository carries as
+`extra/dendrite-softnpu.tar.gz`. For a repository without that file, Voxel
+fetches the build that the repository's Omicron commit pins, but only if the
+repository was built with the same Dendrite. Otherwise it stops, because the
+rack would not be running what is in the repository.
+
+The P4 program on the emulated switch, sidecar-lite, has to match Dendrite, so
+Voxel uses the one packaged with the SoftNPU build. A Dendrite from before it
+packaged sidecar-lite gets the revision Voxel pins. To use another, set
+`SIDECAR_LITE_REV` to a commit built in CI, or `SIDECAR_LITE_DIR` to a directory
+with a locally built `scadm` and `libsidecar_lite.so`. The image name does not
+change with these, so remove an existing image first. All of this applies to
+images built from source as well.
+
+OPTE comes from the repository's host OS.
+
+Voxel also needs a few Omicron source files, such as the script that installs
+what a sled needs. It takes them from `extra/omicron-src.tar`, which has them as
+they were in the tree the repository was built from. For a repository without
+that file, it fetches them from GitHub at the repository's commit. Local changes
+to them are then missing, and a commit that is not on GitHub does not work.
+
+NOTE: Sled-agent detects the SoftNPU switch at startup as of Omicron
+`d41a8c3a`. In an older repository it supports only production switch hardware,
+and the scrimlets cannot run the switch role. For those, build a matching
+sled-agent package on Helios from the same Omicron commit:
 
 [source,sh]
 ----
@@ -378,13 +413,22 @@ builder image and does a full build. Several builders can be up at once,
 memory permitting (in isolated mode only one, as they share an address). The
 Helios host needs no Rust toolchain or git for any of this.
 
-Commands other than `up` take the commit optionally: without it they act on
-the only builder that is up.
+A builder can also be named instead of tied to a commit: `up` with a name (a
+lowercase letter, then up to 10 lowercase letters, digits or `_`) boots a
+builder that never checks anything out. Its first `up` starts from the most
+recently used builder's checkout, and `sync` replaces it with your tree. Use
+it for a tree that isn't on GitHub, such as one you rsync from another
+machine.
+
+Commands other than `up` take the commit or name optionally: without it they
+act on the only builder that is up.
 
 [source,sh]
 ----
 pfexec voxel builder up <sha>                  # boot <sha>'s builder, checked out at <sha>
 pfexec voxel builder up <sha> --force          # discard uncommitted changes in its checkout
+pfexec voxel builder up scratch                # a named builder; its checkout is left alone
+pfexec voxel builder sync ~/omicron --rev scratch  # ... fill it from a local tree
 pfexec voxel builder login [<sha>]             # root shell in the builder
 pfexec voxel builder sync /path/to/omicron     # push a local tree into /work/omicron
 pfexec voxel builder build [<sha>]             # build, package, bake voxel-cp-<sha>
@@ -834,6 +878,71 @@ Multi-rack topologies multiply the resource requirements. A 2-rack deployment
 with 4 sleds per rack allocates the same guest memory as a single rack with 8
 sleds (see <<scaling>>). Ensure your host has sufficient RAM and storage before
 increasing the rack count.
+
+[[topology-zones]]
+== Topology Zones
+
+A host can also run several independent topologies side by side, each in its
+own `omicron1` zone. Voxel and falcon run inside the zone, so every
+topology has its own network stack, datalink names, external segment, and SP
+network. Each zone runs the default configuration without colliding with
+another.
+
+The host needs:
+
+- The `omicron1` zone brand (`system/zones/brand/omicron1`).
+- `network/ipfilter`: each zone NATs its rack's isolated external segment out
+  its own LAN VNIC.
+- A vmm driver that allows more than one VM per non-global zone. Add
+  `set vmm:vmm_zone_single_vm = 0` to `/etc/system` (Oxide bobsled images
+  ship this). `voxel zone up` warns if the host still limits zones to one VM.
+
+From the global zone, as root, create a zone:
+
+[source,sh]
+----
+pfexec voxel zone up r1
+----
+
+This creates a LAN VNIC over the default-route link (`--link` picks another)
+and the `fpool/voxel-zones/r1` datasets (`--pool` picks the pool). It then
+installs and boots `voxel-r1` and copies this voxel into it, configured
+for `isolated` external networking. The zone takes an address by DHCP, and
+root in the zone accepts your `authorized_keys` (`--authorized-keys` names
+another file). Then, in the zone:
+
+[source,sh]
+----
+ssh root@<zone address>
+voxel heading <omicron sha> engage
+----
+
+Or do both from the global zone in one step, which creates the zone if there is
+none. This also works for a named builder in the zone, and is the way to run a
+TUF repository in a zone, since only the global zone can unpack its host OS:
+
+[source,sh]
+----
+pfexec voxel heading <omicron sha> engage --zone r1
+pfexec voxel heading /path/to/repo.zip engage --zone r1
+----
+
+`/voxel` in the zone holds the voxel install, its config, and the
+workdir. Images and disks live on a dataset delegated to the zone. Both
+survive the zone itself. The zone root is recreated each time the zone comes
+up. A host reboot loses the zone configuration on a ramdisk host, but
+`voxel zone up r1` brings the zone back with the same address and state.
+
+[source,sh]
+----
+voxel zone ls                # every topology zone, including ones down
+voxel zone login r1          # zlogin
+pfexec voxel zone down r1    # halt and remove the zone, keeping its data
+pfexec voxel zone destroy r1 # also destroy its images, disks and workdir
+----
+
+The rack's external network is private to its zone, so reach the rack API
+from inside the zone.
 
 [[further-reading]]
 == Further Reading

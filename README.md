@@ -53,6 +53,41 @@ most recently used builder's disk, so cargo's caches carry over; an existing
 different image stops it; `voxel destroy` first. The builder's checkout must
 be clean, or pass `engage --force` to discard its changes.
 
+For a tree that isn't on GitHub, give heading a named builder instead of a
+sha. It builds `voxel-cp-<name>` from whatever the builder holds, with no
+checkout, and rebuilds it on every `engage` unless a rack is already up on
+it:
+
+```sh
+pfexec voxel builder up scratch
+voxel builder sync ~/omicron --rev scratch   # or rsync into /work/omicron
+pfexec voxel heading scratch engage
+```
+
+To run a TUF repo, give heading its path. Nothing is compiled and no builder is
+involved: the image is baked from the repo's own artifacts.
+
+```sh
+pfexec voxel heading out/releng/repo.zip engage
+```
+
+The image is named `voxel-cp-<sha>-tuf-<id>`, where `<id>` comes from the repo's
+contents, so a rebuilt repo gets a new image. The repo's switch zone has the
+Tofino build of dendrite, which voxel replaces with the SoftNPU build the repo
+carries in `extra/`. If a repo has none, voxel uses the one its omicron commit
+pins, but only when the repo was built with that same dendrite; otherwise it
+stops.
+
+To run several racks side by side, give each its own topology zone. This
+creates zone `voxel-r1` if there is none and does everything in it:
+
+```sh
+pfexec voxel heading out/releng/repo.zip engage --zone r1
+```
+
+It works for a commit or a named builder too. A TUF repo's host OS can only be
+unpacked in the global zone, so run this from there, not in the zone.
+
 ### Building the archive yourself
 
 `cargo xtask dist` builds exactly what CI publishes (CI runs this command),

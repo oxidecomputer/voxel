@@ -10,7 +10,7 @@
 //!
 //! The recipe begins with a host etherstub carrying the segment, a host VNIC
 //! holding `host_ip` (the nodes' default gateway), and IPv4 forwarding + ipnat
-//! rule NAT'ing the subnet out a physical uplink. Node addresses are static:
+//! rule NAT'ing the subnet out an uplink. Node addresses are static:
 //! voxel assigns each sled and router a deterministic address from `ip_start`
 //! and stages it into that node's cargo-bay (`external-net`). `voxel-init`
 //! applies the staged address in the guest, so no DHCP server runs on the
@@ -137,9 +137,10 @@ fn create_addr(dry_run: bool, addrobj: &str, addr: &str) -> anyhow::Result<()> {
     )
 }
 
-/// The uplink's `dladm show-phys` state, or `None` when the link is absent.
+/// The uplink's `dladm show-link` state, or `None` when the link is absent.
+/// A physical link on a host, the zone's VNIC in a topology zone.
 fn uplink_state(link: &str) -> Option<String> {
-    probe_out("dladm", &["show-phys", "-p", "-o", "state", link])
+    probe_out("dladm", &["show-link", "-p", "-o", "state", link])
         .map(|s| s.trim().to_string())
 }
 
@@ -214,9 +215,75 @@ fn assert_uplink_up(link: &str) -> anyhow::Result<()> {
         Some("up") => Ok(()),
         state => bail!(
             "external.uplink '{link}' is '{}', not 'up'; pick an up link from \
-             `dladm show-phys` (voxel config set external.uplink <link>)",
+             `dladm show-link` (voxel config set external.uplink <link>)",
             state.unwrap_or("absent")
         ),
+    }
+}
+
+/// The host's ipfilter service. A topology zone's image carries the ipf tools
+/// but not the service, so there ipf is switched on directly.
+const IPFILTER_SVC: &str = "svc:/network/ipfilter:default";
+
+/// Where `ipf` lives; absent on a host built without network/ipfilter.
+const IPF: &str = "/usr/sbin/ipf";
+
+/// The ipfilter service's state, `None` where the service does not exist.
+fn ipfilter_svc_state() -> Option<String> {
+    probe_out("svcs", &["-Ho", "state", IPFILTER_SVC])
+        .map(|s| s.trim().to_string())
+}
+
+/// Whether ipfilter is filtering: the service is online, or with no service,
+/// `ipf -V` reports the kernel side running.
+fn ipfilter_on() -> bool {
+    match ipfilter_svc_state() {
+        Some(state) => state == "online",
+        None => probe_out("pfexec", &[IPF, "-V"]).is_some_and(|v| {
+            v.lines().any(|l| {
+                l.strip_prefix("Running:").is_some_and(|r| r.trim() == "yes")
+            })
+        }),
+    }
+}
+
+/// Switch ipfilter on through its service, or `ipf -E` without one.
+fn enable_ipfilter(dry_run: bool) -> anyhow::Result<()> {
+    if !std::path::Path::new(IPF).exists() {
+        bail!(
+            "isolated mode NATs with ipfilter, which this host lacks \
+             ({IPF} is missing); install network/ipfilter"
+        );
+    }
+    match ipfilter_svc_state() {
+        Some(_) => {
+            run(dry_run, &["svcadm", "enable", "-s", "ipfilter"])?;
+            if !dry_run {
+                wait_ipfilter_settled()?;
+            }
+            Ok(())
+        }
+        None => run(dry_run, &[IPF, "-E"]),
+    }
+}
+
+/// Wait out the refresh the service runs right after it starts. Its start
+/// and refresh methods both flush the NAT list, so rules loaded before it
+/// settles are lost.
+fn wait_ipfilter_settled() -> anyhow::Result<()> {
+    let start = std::time::Instant::now();
+    loop {
+        let settled = probe_out("svcs", &["-Ho", "state,nstate", IPFILTER_SVC])
+            .is_some_and(|s| {
+                s.split_whitespace().collect::<Vec<_>>() == ["online", "-"]
+            });
+        if settled {
+            return Ok(());
+        }
+        if start.elapsed() > std::time::Duration::from_secs(30) {
+            bail!("{IPFILTER_SVC} did not settle online in 30s");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
     }
 }
 
@@ -362,11 +429,8 @@ pub(crate) fn up(x: &External, dry_run: DryRun) -> anyhow::Result<()> {
     {
         run(dry_run, &["routeadm", "-e", "ipv4-forwarding", "-u"])?;
     }
-    if probe_out("svcs", &["-Ho", "state", "svc:/network/ipfilter:default"])
-        .map(|s| s.trim() != "online")
-        .unwrap_or(true)
-    {
-        run(dry_run, &["svcadm", "enable", "-s", "ipfilter"])?;
+    if !ipfilter_on() {
+        enable_ipfilter(dry_run)?;
     }
     if !nat_loaded(uplink, &x.subnet) {
         load_nat(uplink, &x.subnet, dry_run)?;
@@ -465,11 +529,7 @@ pub(crate) fn check(x: &External) -> anyhow::Result<()> {
             .is_some_and(|s| s.contains("current=enabled")),
         "ipv4-forwarding enabled",
     );
-    item(
-        probe_out("svcs", &["-Ho", "state", "svc:/network/ipfilter:default"])
-            .is_some_and(|s| s.trim() == "online"),
-        "ipfilter online",
-    );
+    item(ipfilter_on(), "ipfilter on");
     if ok {
         println!("check: PASS");
         Ok(())

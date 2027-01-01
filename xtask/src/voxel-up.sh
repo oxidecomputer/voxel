@@ -16,6 +16,8 @@
 #   VOXEL_BASE_URL  buildomat release series the artifacts are published under
 #   VOXEL_POOL      zfs pool for falcon's dataset (default: fpool if it
 #                   exists, else rpool)
+#   VOXEL_DATASET   falcon's dataset itself (default: <pool>/falcon, or in a
+#                   non-global zone the dataset delegated to the zone)
 #
 # Everything lands in ./.voxel:
 #   .voxel/bin/       voxel, voxel-init, voxel-init-linux, sp-emu
@@ -78,16 +80,33 @@ voxel_up() {
 	fi
 
 	# falcon's dataset: a dedicated fpool when the host has one, else rpool.
-	if [ -n "${VOXEL_POOL:-}" ]; then
-		pool="$VOXEL_POOL"
-	elif zpool list -H -o name fpool >/dev/null 2>&1; then
-		pool=fpool
+	# A non-global zone sees its pools but may only write the dataset
+	# delegated to it, so there that dataset is falcon's.
+	if [ -n "${VOXEL_DATASET:-}" ]; then
+		dataset="$VOXEL_DATASET"
+	elif [ "$(zonename)" != global ]; then
+		# The delegated dataset is the shallowest one with zoned=on; its
+		# parents are visible but not the zone's.
+		dataset="$(zfs list -H -o name,zoned -t filesystem 2>/dev/null |
+			awk '$2 == "on" { print $1; exit }')"
+		[ -n "$dataset" ] ||
+			die "no zfs dataset is delegated to zone $(zonename)"
 	else
-		pool=rpool
+		if [ -n "${VOXEL_POOL:-}" ]; then
+			pool="$VOXEL_POOL"
+		elif zpool list -H -o name fpool >/dev/null 2>&1; then
+			pool=fpool
+		else
+			pool=rpool
+		fi
+		zpool list -H -o name "$pool" >/dev/null 2>&1 ||
+			die "zfs pool $pool does not exist"
+		dataset="$pool/falcon"
 	fi
-	zpool list -H -o name "$pool" >/dev/null 2>&1 ||
-		die "zfs pool $pool does not exist"
-	say "using zfs pool $pool"
+	zfs list -H -o name "$dataset" >/dev/null 2>&1 ||
+		zfs create -p "$dataset" ||
+		die "cannot create zfs dataset $dataset"
+	say "using zfs dataset $dataset"
 
 	root="$(pwd)/.voxel"
 	bin="$root/bin"
@@ -139,13 +158,22 @@ voxel_up() {
 
 	# A config of its own, so this install never edits ~/.config/voxel.
 	# falcon state, image builds and the omicron build root all stay under
-	# .voxel; images go in the pool's shared falcon dataset.
+	# .voxel; images go in the shared falcon dataset.
 	config="$root/voxel.toml"
 	set_cfg() { VOXEL_CONFIG="$config" "$bin/voxel" config set "$1" "$2" >/dev/null; }
-	set_cfg falcon.dataset "$pool/falcon"
+	set_cfg falcon.dataset "$dataset"
 	set_cfg falcon.workdir "$root"
 	set_cfg falcon.build_root "$root/builds"
 	set_cfg sp.emu_bin "$bin/sp-emu"
+	# A topology zone has one LAN link, so the rack's external segment is an
+	# isolated one NAT'd out of it (as `voxel zone up` configures).
+	if [ "$(zonename)" != global ]; then
+		uplink="$(route -n get default 2>/dev/null |
+			awk '$1 == "interface:" { print $2 }')"
+		[ -n "$uplink" ] || die "no default route in zone $(zonename)"
+		set_cfg external.mode isolated
+		set_cfg external.uplink "$uplink"
+	fi
 
 	cat >"$root/env" <<-EOF
 	# Source this file to use the voxel in $root.
@@ -161,7 +189,7 @@ voxel_up() {
 	  voxel config show
 
 	CI does not publish rack images. To build them and bring up a rack for an
-	omicron commit (images land in $pool/falcon):
+	omicron commit (images land in $dataset):
 
 	  voxel heading <sha>                 # print the plan
 	  pfexec voxel heading <sha> engage   # make it so

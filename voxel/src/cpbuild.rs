@@ -10,9 +10,17 @@
 //! can noop-convert against the repo), and the global-zone software
 //! (sled-agent, switch zone, propolis, maghemite) is lifted from the repo's
 //! host OS phase 2 payload, whose /opt/oxide is the installed form of it all.
-//! The only non-repo pieces are the softnpu dendrite (the repo's switch zone
-//! carries the tofino ASIC build; the prebuilt softnpu dpd named by the
-//! pinned package-manifest replaces it) and voxel's own agent.
+//! The repo's switch zone carries the tofino build of dendrite, so the softnpu
+//! build that releng ships beside the artifacts replaces it. For a repo without
+//! one, the prebuilt softnpu dendrite its omicron commit pins stands in, but
+//! only if the repo's own dendrite is the one that commit pins. OPTE comes from
+//! the host OS too. Omicron's prerequisites script and sled config sources also
+//! come from the repo, or for a repo without them from GitHub at its commit.
+//! Only voxel's own agent is never
+//! the repo's.
+//!
+//! In every mode sidecar-lite comes with the softnpu dendrite, see
+//! `stage_sidecar`.
 
 use anyhow::{Context, Result, bail};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -24,7 +32,8 @@ use crate::imagebuild::{
 };
 use crate::zfs;
 
-/// sidecar-lite pinned rev. TODO repin to main once zl/multicast merges.
+/// The sidecar-lite rev for a softnpu dendrite that comes without one. TODO
+/// repin to main once zl/multicast merges.
 const SIDECAR_LITE_REV: &str = "6f3311e8acd7e7e95c167aab61188355a93afe72";
 const SIDECAR_URL: &str = "https://buildomat.eng.oxide.computer/public/file/oxidecomputer/sidecar-lite/release";
 
@@ -72,35 +81,10 @@ pub(crate) async fn create(
             bail!("--from-tuf and --src are mutually exclusive");
         }
         let t = crate::tufrepo::TufRepoSource::load(repo)?;
-        eprintln!(
-            "[voxel] TUF source {}: system version {}, omicron {}",
-            t.path, t.system_version, t.commit
-        );
-        // Raw-file fetches (package-manifest, schema sources) need a full sha.
-        let full_sha = match commit {
-            Some(c) if c.len() == 40 && c.starts_with(&t.commit) => {
-                c.to_string()
-            }
-            Some(c) => bail!(
-                "commit {c} is not the repo's omicron rev {} as a full sha",
-                t.commit
-            ),
-            None if PINNED_OMICRON_REV.starts_with(&t.commit) => {
-                PINNED_OMICRON_REV.to_string()
-            }
-            None => bail!(
-                "voxel is pinned to omicron {PINNED_OMICRON_REV} but the repo \
-                 was built from {}; repin voxel or pass the repo's full \
-                 40-char omicron sha as <COMMIT>",
-                t.commit
-            ),
-        };
-        let num_gimlets = num_gimlets();
-        return create_cp_tuf(
+        return create_from_tuf(
             t,
-            &full_sha,
+            commit,
             sled_agent,
-            num_gimlets,
             dataset,
             external,
             propolis_binary,
@@ -164,6 +148,76 @@ pub(crate) async fn create(
         external,
         propolis_binary,
     })
+    .await
+}
+
+/// The image a TUF repo bakes to. Named by the repo's contents as well as its
+/// commit, since rebuilds of one commit differ. `image.cp_commit` reads the
+/// commit back.
+pub(crate) fn tuf_image(t: &crate::tufrepo::TufRepoSource) -> String {
+    format!("voxel-cp-{}-tuf-{}", t.commit, t.content_id())
+}
+
+/// Whether the image build for `t` can get at the repo's host OS. Lifting it
+/// out of the repo takes lofi and a pool import, which only the global zone can
+/// do. In a topology zone it has to be there already, which
+/// `heading engage --zone` sees to.
+pub(crate) fn tuf_preflight(t: &crate::tufrepo::TufRepoSource) -> Result<()> {
+    if HostOs::new(t, &build_root()?).phase2.exists() {
+        return Ok(());
+    }
+    let out = Command::new("zonename").output().context("run zonename")?.stdout;
+    let zone = String::from_utf8_lossy(&out).trim().to_string();
+    if zone != "global" {
+        let name = zone.strip_prefix("voxel-").unwrap_or("<name>");
+        bail!(
+            "building an image from a TUF repo imports the repo's host OS \
+             pool, which only the global zone can do; from there, run \
+             `pfexec voxel heading <repo.zip> engage --zone {name}`"
+        );
+    }
+    Ok(())
+}
+
+/// Build `tuf_image(&t)` from the repo. `commit` optionally spells out the
+/// repo's omicron rev; `sled_agent` replaces the repo's sled-agent.
+pub(crate) async fn create_from_tuf(
+    t: crate::tufrepo::TufRepoSource,
+    commit: Option<&str>,
+    sled_agent: Option<&Utf8Path>,
+    dataset: &str,
+    external: Option<&voxel_config::External>,
+    propolis_binary: Option<&str>,
+) -> Result<()> {
+    tuf_preflight(&t)?;
+    eprintln!(
+        "[voxel] TUF source {}: system version {}, omicron {}",
+        t.path, t.system_version, t.commit
+    );
+    if let Some(c) = commit
+        && !c.starts_with(&t.commit)
+    {
+        bail!("commit {c} is not the repo's omicron rev {}", t.commit);
+    }
+    if !PINNED_OMICRON_REV.starts_with(&t.commit) {
+        eprintln!(
+            "[voxel] the repo is omicron {}; voxel's generated config-rss \
+             tracks {PINNED_OMICRON_REV}, so a schema change between them \
+             shows up at commissioning",
+            t.commit
+        );
+    }
+    // GitHub serves raw files by abbreviated sha too.
+    let rev = commit.unwrap_or(&t.commit).to_string();
+    create_cp_tuf(
+        t,
+        &rev,
+        sled_agent,
+        num_gimlets(),
+        dataset,
+        external,
+        propolis_binary,
+    )
     .await
 }
 
@@ -276,10 +330,7 @@ pub(crate) async fn create_cp(b: CpBuild<'_>) -> Result<()> {
         "omicron-package package",
     )?;
 
-    // --- 6. fetch the SoftNPU sidecar ----------------------------------------
-    fetch_sidecar(&root, &cargo_bay.join("sidecar"))?;
-
-    // --- 7. stage the curated omicron dir into the builder cargo-bay ---------
+    // --- 6. stage the curated omicron dir into the builder cargo-bay ---------
     let stage = cargo_bay.join("omicron");
     eprintln!("[voxel] staging omicron build -> {stage}");
     std::fs::create_dir_all(&stage)
@@ -403,7 +454,11 @@ pub(crate) struct CpBake<'a> {
 }
 
 pub(crate) async fn bake_cp(b: CpBake<'_>) -> Result<()> {
-    fetch_sidecar(b.root, &b.cargo_bay.join("sidecar"))?;
+    stage_sidecar(
+        b.root,
+        &b.cargo_bay.join("omicron/out/dendrite-softnpu.tar.gz"),
+        &b.cargo_bay.join("sidecar"),
+    )?;
     stage_agent(&SLED_INIT, b.cargo_bay)?;
     // The firmware omicron pins, for `launch --emu`. Without it the image
     // still launches; an emulated fleet then needs --sp-firmware.
@@ -461,16 +516,113 @@ pub(crate) async fn bake_cp(b: CpBake<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Fetch sidecar-lite's scadm + libsidecar_lite.so via a rev-keyed cache and
-/// stage them for the image. Only the host reaches buildomat.
-fn fetch_sidecar(build_root: &Utf8Path, dest: &Utf8Path) -> Result<()> {
-    let rev = std::env::var("SIDECAR_LITE_REV")
-        .unwrap_or_else(|_| SIDECAR_LITE_REV.to_string());
+const SIDECAR_FILES: [&str; 2] = ["scadm", "libsidecar_lite.so"];
+
+/// Where a softnpu dendrite zone carries the sidecar-lite its dpd works with,
+/// in the order of `SIDECAR_FILES`.
+const DENDRITE_SIDECAR: [&str; 2] = [
+    "root/opt/oxide/dendrite/bin/scadm",
+    "root/opt/oxide/dendrite/sidecar-lite/libsidecar_lite.so",
+];
+
+/// Stage sidecar-lite's scadm + libsidecar_lite.so for the image. dpd writes
+/// table entries in the layout sidecar-lite defines, so the ones packaged with
+/// `dendrite` are used. A dendrite from before it packaged them gets
+/// `SIDECAR_LITE_REV`. The environment overrides both: `SIDECAR_LITE_DIR` names
+/// a local build's directory, `SIDECAR_LITE_REV` a rev CI built.
+fn stage_sidecar(
+    build_root: &Utf8Path,
+    dendrite: &Utf8Path,
+    dest: &Utf8Path,
+) -> Result<()> {
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let from = stage_sidecar_from(
+        var("SIDECAR_LITE_DIR"),
+        var("SIDECAR_LITE_REV"),
+        build_root,
+        dendrite,
+        dest,
+    )?;
+    eprintln!("[voxel] staged sidecar-lite: {from}");
+    Ok(())
+}
+
+/// `stage_sidecar` with the overrides given, returning where it came from.
+fn stage_sidecar_from(
+    dir: Option<String>,
+    rev: Option<String>,
+    build_root: &Utf8Path,
+    dendrite: &Utf8Path,
+    dest: &Utf8Path,
+) -> Result<String> {
+    std::fs::create_dir_all(dest).with_context(|| format!("mkdir {dest}"))?;
+    Ok(match (dir, rev) {
+        (Some(_), Some(_)) => {
+            bail!("set only one of SIDECAR_LITE_DIR and SIDECAR_LITE_REV")
+        }
+        (Some(dir), None) => {
+            for f in SIDECAR_FILES {
+                let src = Utf8Path::new(&dir).join(f);
+                std::fs::copy(&src, dest.join(f))
+                    .with_context(|| format!("stage {src}"))?;
+            }
+            format!("{dir} (SIDECAR_LITE_DIR)")
+        }
+        (None, Some(rev)) => {
+            fetch_sidecar(build_root, &rev, dest)?;
+            format!("rev {rev} (SIDECAR_LITE_REV)")
+        }
+        (None, None) if extract_sidecar(dendrite, dest)? => {
+            "the softnpu dendrite's own".to_string()
+        }
+        (None, None) => {
+            fetch_sidecar(build_root, SIDECAR_LITE_REV, dest)?;
+            format!(
+                "rev {SIDECAR_LITE_REV}, voxel's pin, since the softnpu \
+                 dendrite has none"
+            )
+        }
+    })
+}
+
+/// Extract the sidecar-lite in a softnpu dendrite zone to `dest`. False if the
+/// zone has none.
+fn extract_sidecar(dendrite: &Utf8Path, dest: &Utf8Path) -> Result<bool> {
+    let f = std::fs::File::open(dendrite)
+        .with_context(|| format!("open {dendrite}"))?;
+    let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(f));
+    let mut found = Vec::new();
+    for entry in ar.entries().with_context(|| format!("read {dendrite}"))? {
+        let mut entry = entry?;
+        let path = entry.path()?.into_owned();
+        let Some((name, _)) = SIDECAR_FILES
+            .into_iter()
+            .zip(DENDRITE_SIDECAR)
+            .find(|(_, src)| path == Utf8Path::new(src))
+        else {
+            continue;
+        };
+        entry
+            .unpack(dest.join(name))
+            .with_context(|| format!("extract {name} from {dendrite}"))?;
+        found.push(name);
+    }
+    if !found.is_empty() && found.len() != SIDECAR_FILES.len() {
+        bail!("{dendrite} has only {} of sidecar-lite", found.join(", "));
+    }
+    Ok(!found.is_empty())
+}
+
+/// Fetch sidecar-lite via a rev-keyed cache. Only the host reaches buildomat.
+fn fetch_sidecar(
+    build_root: &Utf8Path,
+    rev: &str,
+    dest: &Utf8Path,
+) -> Result<()> {
     let cache = build_root.join(format!(".sidecar-lite/{rev}"));
     std::fs::create_dir_all(&cache)
         .with_context(|| format!("mkdir {cache}"))?;
-    std::fs::create_dir_all(dest).with_context(|| format!("mkdir {dest}"))?;
-    for artifact in ["scadm", "libsidecar_lite.so"] {
+    for artifact in SIDECAR_FILES {
         let cached = cache.join(artifact);
         if std::fs::metadata(&cached).map(|m| m.len() == 0).unwrap_or(true) {
             eprintln!("[voxel] fetching {artifact} @ {rev}");
@@ -486,7 +638,6 @@ fn fetch_sidecar(build_root: &Utf8Path, dest: &Utf8Path) -> Result<()> {
         std::fs::copy(&cached, dest.join(artifact))
             .with_context(|| format!("stage {artifact}"))?;
     }
-    eprintln!("[voxel] staged scadm + libsidecar_lite.so -> {dest}");
     Ok(())
 }
 
@@ -494,7 +645,7 @@ fn fetch_sidecar(build_root: &Utf8Path, dest: &Utf8Path) -> Result<()> {
 /// omicron compile. See the module doc for the sourcing.
 async fn create_cp_tuf(
     t: crate::tufrepo::TufRepoSource,
-    full_sha: &str,
+    rev: &str,
     sled_agent: Option<&Utf8Path>,
     num_gimlets: usize,
     dataset: &str,
@@ -505,7 +656,11 @@ async fn create_cp_tuf(
     let cargo_bay = fresh_cargo_bay("vbuild")?;
     std::fs::create_dir_all(&cargo_bay)
         .with_context(|| format!("mkdir {cargo_bay}"))?;
-    let image_name = format!("voxel-cp-{}-tuf", t.commit);
+    // An override makes it a different image from the repo's own.
+    let image_name = match sled_agent {
+        Some(_) => format!("{}-sa", tuf_image(&t)),
+        None => tuf_image(&t),
+    };
 
     // --- 1. zones + measurement corpus, byte exact from the repo -------------
     let zones = t.extract_zones_into(&cargo_bay.join("zones"))?;
@@ -514,30 +669,28 @@ async fn create_cp_tuf(
     eprintln!("[voxel] extracted {n} measurement corpus artifacts");
 
     // --- 2. global-zone software from the host phase 2 payload ---------------
-    let host_cache = root.join(".tuf-host");
-    std::fs::create_dir_all(&host_cache)
-        .with_context(|| format!("mkdir {host_cache}"))?;
-    let key: String = t.host_sha().chars().take(12).collect();
-    let boot_image = host_cache.join(format!("boot-image-{key}.img"));
-    let phase1 = host_cache.join(format!("phase1-{key}.rom"));
-    if !boot_image.exists() || !phase1.exists() {
-        eprintln!("[voxel] extracting host artifacts -> {host_cache}");
-        let (b, r) = t.extract_host_artifacts(&boot_image, &phase1)?;
-        eprintln!("[voxel] host boot image {b} bytes, phase 1 rom {r} bytes");
-    }
-    let payload = host_cache.join(format!("phase2-{key}.img"));
-    if !payload.exists() {
-        crate::tufrepo::strip_boot_image_header(&boot_image, &payload)?;
-    }
-    stage_gz_from_phase2(
-        &payload,
-        &host_cache.join("mnt"),
-        &cargo_bay.join("gz"),
+    let host = lift_host_os(&t, &root)?;
+    // A copy, since the switch zone and maybe the sled-agent get replaced.
+    run(
+        Command::new("cp").args([
+            "-rp",
+            host.gz.as_str(),
+            cargo_bay.join("gz").as_str(),
+        ]),
+        "stage the host OS's /opt/oxide",
+    )?;
+    run(
+        Command::new("cp").args([
+            "-rp",
+            host.opte.as_str(),
+            cargo_bay.join("opte").as_str(),
+        ]),
+        "stage the host OS's OPTE",
     )?;
 
     // Emulated-fleet firmware, so the SPs a launch flashes come from the same
     // release as the zones rather than from hand-staged files.
-    let fw_dir = root.join(format!(".tuf-fw/{key}"));
+    let fw_dir = root.join(format!(".tuf-fw/{}", host.key));
     let fw = t.extract_firmware_into(&fw_dir)?;
     eprintln!("[voxel] extracted SP/RoT firmware -> {fw_dir}");
 
@@ -546,9 +699,9 @@ async fn create_cp_tuf(
     let host_dir = cargo_bay.join("host");
     std::fs::create_dir_all(&host_dir)
         .with_context(|| format!("mkdir {host_dir}"))?;
-    std::fs::copy(&boot_image, host_dir.join("boot-image.img"))
+    std::fs::copy(&host.boot_image, host_dir.join("boot-image.img"))
         .context("stage host boot image")?;
-    std::fs::copy(&phase1, host_dir.join("phase1-gimlet.rom"))
+    std::fs::copy(&host.phase1, host_dir.join("phase1-gimlet.rom"))
         .context("stage host phase 1 rom")?;
 
     // The phase 2 sled-agent detects softnpu scrimlets at runtime, so this is
@@ -575,27 +728,27 @@ async fn create_cp_tuf(
         eprintln!("[voxel] staged sled-agent from {pkg}");
     }
 
-    // --- 3. pinned single files from the omicron repo ------------------------
-    let manifest = fetch_omicron_raw(&root, full_sha, "package-manifest.toml")?;
-    // The prerequisites script calls sibling tools scripts; stage its closure.
-    const RUNNER_TOOLS: [&str; 4] = [
-        "install_runner_prerequisites.sh",
-        "install_opte.sh",
-        "opte_version",
-        "opte_version_override",
-    ];
+    // --- 3. omicron's prerequisites script, with voxel's OPTE install --------
+    let omicron_src = tuf_omicron_src(&t, &root, rev)?;
     let tools = cargo_bay.join("tools");
     std::fs::create_dir_all(&tools)
         .with_context(|| format!("mkdir {tools}"))?;
-    for name in RUNNER_TOOLS {
-        let fetched =
-            fetch_omicron_raw(&root, full_sha, &format!("tools/{name}"))?;
-        std::fs::copy(&fetched, tools.join(name))
-            .with_context(|| format!("stage tools/{name}"))?;
-    }
+    std::fs::copy(
+        omicron_src.join("tools").join(PREREQUISITES),
+        tools.join(PREREQUISITES),
+    )
+    .with_context(|| format!("stage tools/{PREREQUISITES}"))?;
+    std::fs::write(tools.join("install_opte.sh"), INSTALL_OPTE)
+        .context("stage tools/install_opte.sh")?;
 
     // --- 4. softnpu dendrite over the repo's ASIC switch zone ----------------
-    let dendrite = fetch_dendrite_softnpu(&root, &manifest)?;
+    let dendrite = tuf_softnpu_dendrite(
+        &t,
+        &root,
+        rev,
+        &cargo_bay.join("gz/switch.tar.gz"),
+    )?;
+    record_dendrite(&root, &cargo_bay.join("gz/switch.tar.gz"), &dendrite)?;
     let scrimlets = [0usize, num_gimlets.saturating_sub(1)];
     let fleet = voxel_config::sp::SpFleet::sim(num_gimlets);
     let mgs_config = voxel_config::mgs::switch_config(0, &fleet, &scrimlets);
@@ -606,7 +759,7 @@ async fn create_cp_tuf(
     )?;
 
     // --- 5. sidecar-lite + the agent ------------------------------------------
-    fetch_sidecar(&root, &cargo_bay.join("sidecar"))?;
+    stage_sidecar(&root, &dendrite, &cargo_bay.join("sidecar"))?;
     stage_agent(&SLED_INIT, &cargo_bay)?;
 
     // --- 6. bake ---------------------------------------------------------------
@@ -626,14 +779,9 @@ async fn create_cp_tuf(
     .await?;
 
     // --- 7. stamps -------------------------------------------------------------
-    // Fetch the two schema-marker sources into a checkout-shaped cache for the
-    // detector.
-    fetch_omicron_raw(&root, full_sha, "sled-agent/src/config.rs")?;
-    fetch_omicron_raw(&root, full_sha, "sled-hardware/src/lib.rs")?;
-    let schema_root = raw_cache(&root, full_sha);
     let (data_links, disks) =
-        crate::topo::schema_from_checkout(&schema_root)
-            .context("derive sled schema from the pinned omicron sources")?;
+        crate::topo::schema_from_checkout(&omicron_src)
+            .context("derive sled schema from the repo's omicron sources")?;
     zfs::set(
         &zfs::Dataset::new(format!("{dataset}/img/{image_name}"))?,
         &[
@@ -658,12 +806,99 @@ async fn create_cp_tuf(
     Ok(())
 }
 
+/// A TUF repo's host OS, unpacked under a build root.
+pub(crate) struct HostOs {
+    /// Names the files below, from the repo's host artifact.
+    key: String,
+    boot_image: Utf8PathBuf,
+    phase1: Utf8PathBuf,
+    /// Has the two below.
+    phase2: Utf8PathBuf,
+    /// The phase 2 /opt/oxide and the sled-agent SMF manifest.
+    gz: Utf8PathBuf,
+    /// The phase 2 `OPTE_FILES`.
+    opte: Utf8PathBuf,
+}
+
+impl HostOs {
+    fn new(t: &crate::tufrepo::TufRepoSource, build_root: &Utf8Path) -> Self {
+        let dir = build_root.join(".tuf-host");
+        let key: String = t.host_sha().chars().take(12).collect();
+        let phase2 = dir.join(format!("phase2-{key}"));
+        Self {
+            boot_image: dir.join(format!("boot-image-{key}.img")),
+            phase1: dir.join(format!("phase1-{key}.rom")),
+            gz: phase2.join("gz"),
+            opte: phase2.join("opte"),
+            phase2,
+            key,
+        }
+    }
+}
+
+/// Unpack the repo's host OS under `build_root`, unless it already is. `phase2`
+/// is moved into place last, so it exists only when the rest does. The build root
+/// may be a topology zone's, which cannot do this itself.
+pub(crate) fn lift_host_os(
+    t: &crate::tufrepo::TufRepoSource,
+    build_root: &Utf8Path,
+) -> Result<HostOs> {
+    let host = HostOs::new(t, build_root);
+    if host.phase2.exists() {
+        return Ok(host);
+    }
+    // The pool is imported under a fixed name.
+    let _lock = crate::imagebuild::bake_lock()?;
+    let dir = host.phase2.parent().context("the host OS cache has a parent")?;
+    std::fs::create_dir_all(dir).with_context(|| format!("mkdir {dir}"))?;
+    eprintln!("[voxel] extracting host artifacts -> {dir}");
+    let (b, r) = t.extract_host_artifacts(&host.boot_image, &host.phase1)?;
+    eprintln!("[voxel] host boot image {b} bytes, phase 1 rom {r} bytes");
+    let payload = dir.join(format!("phase2-{}.img", host.key));
+    crate::tufrepo::strip_boot_image_header(&host.boot_image, &payload)?;
+    let partial = crate::imagebuild::fresh_dir(
+        dir.join(format!("phase2-{}.partial", host.key)),
+    )?;
+    stage_from_phase2(
+        &payload,
+        &dir.join("mnt"),
+        &partial.join("gz"),
+        Some(&partial.join("opte")),
+    )?;
+    std::fs::rename(&partial, &host.phase2)
+        .with_context(|| format!("rename {partial} to {}", host.phase2))?;
+    let _ = std::fs::remove_file(&payload);
+    Ok(host)
+}
+
+/// OPTE's kernel driver, relative to the root of the host OS. The rest of OPTE,
+/// opteadm, is in /opt/oxide.
+const OPTE_FILES: [&str; 3] = [
+    "kernel/drv/amd64/xde",
+    "kernel/drv/xde.conf",
+    "usr/lib/devfsadm/linkmod/SUNW_xde_link.so",
+];
+
+/// Copy the `OPTE_FILES` under `root` to the same paths under `dest`.
+fn copy_opte(root: &Utf8Path, dest: &Utf8Path) -> Result<()> {
+    for file in OPTE_FILES {
+        let to = dest.join(file);
+        let dir = to.parent().context("an OPTE file has a parent")?;
+        std::fs::create_dir_all(dir).with_context(|| format!("mkdir {dir}"))?;
+        std::fs::copy(root.join(file), &to)
+            .with_context(|| format!("copy the host OS's /{file}"))?;
+    }
+    Ok(())
+}
+
 /// Mount the phase 2 pool read-only under `mnt` and copy its /opt/oxide plus
-/// the sled-agent SMF manifest into `dest`. Runs under pfexec.
-pub(crate) fn stage_gz_from_phase2(
+/// the sled-agent SMF manifest into `dest`, and its OPTE driver into `opte` if
+/// given. Runs under pfexec.
+pub(crate) fn stage_from_phase2(
     payload: &Utf8Path,
     mnt: &Utf8Path,
     dest: &Utf8Path,
+    opte: Option<&Utf8Path>,
 ) -> Result<()> {
     const POOL: &str = "voxeltuf";
     std::fs::create_dir_all(dest).with_context(|| format!("mkdir {dest}"))?;
@@ -759,7 +994,7 @@ pub(crate) fn stage_gz_from_phase2(
             dest.join("sled-agent.xml"),
         )
         .context("copy sled-agent SMF manifest")?;
-        Ok(())
+        opte.map_or(Ok(()), |opte| copy_opte(&mnt.join("ramdisk"), opte))
     })();
     let _ = Command::new("umount").arg(mnt.join("ramdisk")).output();
     let _ = Command::new("zpool").args(["export", POOL]).output();
@@ -768,20 +1003,29 @@ pub(crate) fn stage_gz_from_phase2(
 }
 
 /// Replace the tofino dendrite in the switch zone of global-zone software
-/// lifted from a phase 2 (`gz`) with the softnpu build that release pins. The
-/// release commit is read from the sled-agent VERSION file
-/// (`<version>+git<sha>`).
+/// lifted from a phase 2 (`gz`). For the switch zone of a repo an image was
+/// baked from, that is with the softnpu build the image has. For any other it is
+/// with the one that release pins, whose commit is read from the sled-agent
+/// VERSION file (`<version>+git<sha>`).
 pub(crate) fn recompose_lifted_gz(gz: &Utf8Path) -> Result<()> {
-    let version = std::fs::read_to_string(gz.join("sled-agent/VERSION"))
-        .context("read the lifted sled-agent VERSION")?;
-    let commit = version
-        .trim()
-        .rsplit_once("+git")
-        .map(|(_, sha)| sha)
-        .with_context(|| format!("no commit in version {version:?}"))?;
     let root = build_root()?;
-    let manifest = fetch_omicron_raw(&root, commit, "package-manifest.toml")?;
-    let dendrite = fetch_dendrite_softnpu(&root, &manifest)?;
+    let switch = gz.join("switch.tar.gz");
+    let dendrite = match recorded_dendrite(&root, &switch)? {
+        Some(dendrite) => dendrite,
+        None => {
+            let version =
+                std::fs::read_to_string(gz.join("sled-agent/VERSION"))
+                    .context("read the lifted sled-agent VERSION")?;
+            let commit = version
+                .trim()
+                .rsplit_once("+git")
+                .map(|(_, sha)| sha)
+                .with_context(|| format!("no commit in version {version:?}"))?;
+            let manifest =
+                fetch_omicron_raw(&root, commit, "package-manifest.toml")?;
+            fetch_dendrite(&root, &manifest, "dendrite-softnpu")?
+        }
+    };
     // Baked default. The switch enforcer installs the launch's config.
     let n = num_gimlets();
     let mgs_config = voxel_config::mgs::switch_config(
@@ -789,7 +1033,7 @@ pub(crate) fn recompose_lifted_gz(gz: &Utf8Path) -> Result<()> {
         &voxel_config::sp::SpFleet::sim(n),
         &[0, n.saturating_sub(1)],
     );
-    recompose_switch_zone(&gz.join("switch.tar.gz"), &dendrite, &mgs_config)
+    recompose_switch_zone(&switch, &dendrite, &mgs_config)
 }
 
 const OMICRON_RAW_URL: &str =
@@ -801,8 +1045,57 @@ fn raw_cache(build_root: &Utf8Path, sha: &str) -> Utf8PathBuf {
     build_root.join(format!(".omicron-raw/{sha}"))
 }
 
+/// Omicron's script to install what a sled needs. It runs the `install_opte.sh`
+/// next to it.
+const PREREQUISITES: &str = "install_runner_prerequisites.sh";
+
+/// Stands in for omicron's `install_opte.sh`, to install the `OPTE_FILES`.
+const INSTALL_OPTE: &str = include_str!("install_opte.sh");
+
+/// The sources `schema_from_checkout` reads the sled config schema from.
+const SCHEMA_SOURCES: [&str; 2] =
+    ["sled-agent/src/config.rs", "sled-hardware/src/lib.rs"];
+
+/// A checkout-shaped dir with the omicron source files a TUF image build
+/// needs. A repo that carries them has the ones from the tree it was built
+/// from, which GitHub does not if that tree had local changes.
+fn tuf_omicron_src(
+    t: &crate::tufrepo::TufRepoSource,
+    build_root: &Utf8Path,
+    rev: &str,
+) -> Result<Utf8PathBuf> {
+    let files = std::iter::once(format!("tools/{PREREQUISITES}"))
+        .chain(SCHEMA_SOURCES.iter().map(|f| f.to_string()));
+    let Some(sha) = t.omicron_src_sha() else {
+        eprintln!(
+            "[voxel] the repo carries no omicron source files; using the ones \
+             on GitHub at {rev}, without any local changes it was built with"
+        );
+        for f in files {
+            fetch_omicron_raw(build_root, rev, &f)?;
+        }
+        return Ok(raw_cache(build_root, rev));
+    };
+    let dir = build_root.join(format!(".tuf-omicron-src/{sha}"));
+    std::fs::create_dir_all(&dir).with_context(|| format!("mkdir {dir}"))?;
+    let tarball = dir.join("omicron-src.tar");
+    t.extract_omicron_src(&tarball)?;
+    let f = std::fs::File::open(&tarball)
+        .with_context(|| format!("open {tarball}"))?;
+    tar::Archive::new(f)
+        .unpack(&dir)
+        .with_context(|| format!("unpack {tarball}"))?;
+    for f in files {
+        if !dir.join(&f).exists() {
+            bail!("the omicron source files in {} have no {f}", t.path);
+        }
+    }
+    eprintln!("[voxel] using the repo's omicron source files");
+    Ok(dir)
+}
+
 /// Fetch one file from the omicron repo at the pinned sha, via a sha-keyed
-/// cache. This is the only omicron source access in a TUF image build.
+/// cache.
 fn fetch_omicron_raw(
     build_root: &Utf8Path,
     sha: &str,
@@ -825,11 +1118,122 @@ fn fetch_omicron_raw(
     Ok(cached)
 }
 
-/// Fetch the prebuilt softnpu dendrite zone the pinned package-manifest names
-/// (repo dendrite, source.commit + sha256), via a rev-keyed cache.
-fn fetch_dendrite_softnpu(
+const DPD: &str = "root/opt/oxide/dendrite/bin/dpd";
+
+/// The softnpu dendrite zone to run with a repo whose switch zone is `switch`:
+/// the repo's own, or for a repo without one the build its omicron commit
+/// pins. A repo built with some other dendrite fails here, since the pinned
+/// build would silently replace it.
+fn tuf_softnpu_dendrite(
+    t: &crate::tufrepo::TufRepoSource,
+    build_root: &Utf8Path,
+    rev: &str,
+    switch: &Utf8Path,
+) -> Result<Utf8PathBuf> {
+    if let Some(sha) = t.softnpu_dendrite_sha() {
+        let dir = build_root.join(".tuf-dendrite");
+        std::fs::create_dir_all(&dir)
+            .with_context(|| format!("mkdir {dir}"))?;
+        let path = dir.join(format!("{sha}.tar.gz"));
+        t.extract_softnpu_dendrite(&path)?;
+        eprintln!("[voxel] using the repo's softnpu dendrite");
+        return Ok(path);
+    }
+    const FIX: &str = "rebuild the repo with a releng that ships \
+                       extra/dendrite-softnpu.tar.gz";
+    let manifest = fetch_omicron_raw(build_root, rev, "package-manifest.toml")?;
+    let pinned = fetch_dendrite(build_root, &manifest, "dendrite-asic")
+        .with_context(|| {
+            format!(
+                "{} carries no softnpu dendrite, and its tofino dendrite \
+                 could not be checked against omicron {}'s; {FIX}",
+                t.path, t.commit
+            )
+        })?;
+    if tar_member_sha(switch, DPD)? != tar_member_sha(&pinned, DPD)? {
+        bail!(
+            "{} was built with a dendrite other than the one omicron {} \
+             pins, and carries no softnpu build of it; {FIX}",
+            t.path,
+            t.commit
+        );
+    }
+    eprintln!(
+        "[voxel] the repo carries no softnpu dendrite; using the build of the \
+         dendrite its omicron commit pins"
+    );
+    fetch_dendrite(build_root, &manifest, "dendrite-softnpu")
+}
+
+/// Where the softnpu dendrite that goes with a repo's `switch` zone is recorded.
+/// The zone has to be as the repo ships it, not recomposed.
+fn dendrite_record(
+    build_root: &Utf8Path,
+    switch: &Utf8Path,
+) -> Result<Utf8PathBuf> {
+    use sha2::{Digest, Sha256};
+    let mut f = std::fs::File::open(switch)
+        .with_context(|| format!("open {switch}"))?;
+    let mut h = Sha256::new();
+    std::io::copy(&mut f, &mut h).with_context(|| format!("read {switch}"))?;
+    let sha: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Ok(build_root.join(format!(".tuf-dendrite/for-switch-{sha}")))
+}
+
+/// Record that `dendrite` goes with the repo's `switch` zone, for when a sled
+/// that powers on gets that zone from its boot M.2 again.
+fn record_dendrite(
+    build_root: &Utf8Path,
+    switch: &Utf8Path,
+    dendrite: &Utf8Path,
+) -> Result<()> {
+    let record = dendrite_record(build_root, switch)?;
+    let dir = record.parent().context("the record has a parent")?;
+    std::fs::create_dir_all(dir).with_context(|| format!("mkdir {dir}"))?;
+    std::fs::write(&record, dendrite.as_str())
+        .with_context(|| format!("write {record}"))
+}
+
+/// The dendrite recorded for the repo's `switch` zone, if there is one.
+fn recorded_dendrite(
+    build_root: &Utf8Path,
+    switch: &Utf8Path,
+) -> Result<Option<Utf8PathBuf>> {
+    let record = dendrite_record(build_root, switch)?;
+    if !record.exists() {
+        return Ok(None);
+    }
+    let path = std::fs::read_to_string(&record)
+        .with_context(|| format!("read {record}"))?;
+    Ok(Some(path.into()))
+}
+
+/// The sha256 of one regular file in a tar.gz.
+fn tar_member_sha(tarball: &Utf8Path, name: &str) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let f = std::fs::File::open(tarball)
+        .with_context(|| format!("open {tarball}"))?;
+    let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(f));
+    for entry in ar.entries().with_context(|| format!("read {tarball}"))? {
+        let mut entry = entry?;
+        if entry.path()?.to_str() != Some(name) {
+            continue;
+        }
+        let mut h = Sha256::new();
+        std::io::copy(&mut entry, &mut h)
+            .with_context(|| format!("read {name} in {tarball}"))?;
+        return Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect());
+    }
+    bail!("{tarball} has no {name}")
+}
+
+/// Fetch a prebuilt dendrite zone (`dendrite-asic` or `dendrite-softnpu`) that
+/// the package-manifest names (repo dendrite, source.commit + sha256), via a
+/// rev-keyed cache.
+fn fetch_dendrite(
     build_root: &Utf8Path,
     manifest: &Utf8Path,
+    package: &str,
 ) -> Result<Utf8PathBuf> {
     let text = std::fs::read_to_string(manifest)
         .with_context(|| format!("read {manifest}"))?;
@@ -838,29 +1242,32 @@ fn fetch_dendrite_softnpu(
     let pkg = doc
         .get("package")
         .and_then(|p| p.as_table())
-        .and_then(|p| p.get("dendrite-softnpu"))
-        .context("package-manifest has no dendrite-softnpu package")?;
+        .and_then(|p| p.get(package))
+        .with_context(|| {
+            format!("package-manifest has no {package} package")
+        })?;
     let get = |key: &str| {
-        pkg.get("source").and_then(|s| s.get(key)).and_then(|v| v.as_str())
+        pkg.get("source")
+            .and_then(|s| s.get(key))
+            .and_then(|v| v.as_str())
+            .with_context(|| format!("{package} has no source.{key}"))
     };
-    let commit =
-        get("commit").context("dendrite-softnpu has no source.commit")?;
-    let sha256 =
-        get("sha256").context("dendrite-softnpu has no source.sha256")?;
-    let cached = build_root
-        .join(format!(".dendrite-softnpu/{commit}/dendrite-softnpu.tar.gz"));
+    let commit = get("commit")?;
+    let sha256 = get("sha256")?;
+    let cached =
+        build_root.join(format!(".{package}/{commit}/{package}.tar.gz"));
     if !cached.exists() {
         let dir = cached.parent().context("cache path has a parent")?;
         std::fs::create_dir_all(dir).with_context(|| format!("mkdir {dir}"))?;
-        eprintln!("[voxel] fetching dendrite-softnpu @ {commit}");
+        eprintln!("[voxel] fetching {package} @ {commit}");
         run(
             Command::new("curl")
                 .args(["-sSfL", "--retry", "10", "-o"])
                 .arg(&cached)
                 .arg(format!(
-                    "{BUILDOMAT_URL}/dendrite/image/{commit}/dendrite-softnpu.tar.gz"
+                    "{BUILDOMAT_URL}/dendrite/image/{commit}/{package}.tar.gz"
                 )),
-            "fetch dendrite-softnpu",
+            &format!("fetch {package}"),
         )?;
     }
     let out = Command::new("digest")
@@ -870,7 +1277,7 @@ fn fetch_dendrite_softnpu(
     let got = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if got != sha256 {
         let _ = std::fs::remove_file(&cached);
-        bail!("dendrite-softnpu sha256 {got} != manifest {sha256}");
+        bail!("{package} sha256 {got} != manifest {sha256}");
     }
     Ok(cached)
 }
@@ -995,4 +1402,144 @@ fn toolchain_bin(name: &str) -> Utf8PathBuf {
         }
     }
     Utf8PathBuf::from(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A softnpu dendrite zone with these of the `SIDECAR_FILES`.
+    fn dendrite_with(path: &Utf8Path, files: &[&str]) {
+        let gz = flate2::write::GzEncoder::new(
+            std::fs::File::create(path).unwrap(),
+            flate2::Compression::fast(),
+        );
+        let mut b = tar::Builder::new(gz);
+        let sidecar = SIDECAR_FILES
+            .into_iter()
+            .zip(DENDRITE_SIDECAR)
+            .filter(|(f, _)| files.contains(f))
+            .map(|(f, src)| (src.to_string(), f));
+        for (name, data) in
+            [(DPD.to_string(), "dpd")].into_iter().chain(sidecar)
+        {
+            let mut h = tar::Header::new_gnu();
+            h.set_mode(0o755);
+            h.set_size(data.len() as u64);
+            b.append_data(&mut h, name, data.as_bytes()).unwrap();
+        }
+        b.into_inner().unwrap().finish().unwrap();
+    }
+
+    #[test]
+    fn dendrite_recorded_per_switch_zone() {
+        let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
+            .unwrap()
+            .join(format!("voxel-dendrite-record-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (ours, other) = (dir.join("ours"), dir.join("other"));
+        std::fs::write(&ours, "ours").unwrap();
+        std::fs::write(&other, "other").unwrap();
+        let dendrite = dir.join("dendrite.tar.gz");
+
+        assert_eq!(recorded_dendrite(&dir, &ours).unwrap(), None);
+        record_dendrite(&dir, &ours, &dendrite).unwrap();
+        assert_eq!(recorded_dendrite(&dir, &ours).unwrap(), Some(dendrite));
+        // Another release's switch zone does not get this one's dendrite.
+        assert_eq!(recorded_dendrite(&dir, &other).unwrap(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn opte_from_host_os() {
+        let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
+            .unwrap()
+            .join(format!("voxel-host-opte-{}", std::process::id()));
+        let (root, dest) = (dir.join("root"), dir.join("opte"));
+        for file in OPTE_FILES {
+            // The bake's install script has to know about each one.
+            assert!(INSTALL_OPTE.contains(file), "{file}");
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), file).unwrap();
+        }
+        copy_opte(&root, &dest).unwrap();
+        for file in OPTE_FILES {
+            assert_eq!(std::fs::read_to_string(dest.join(file)).unwrap(), file);
+        }
+
+        std::fs::remove_file(root.join(OPTE_FILES[0])).unwrap();
+        let err = copy_opte(&root, &dest).unwrap_err().to_string();
+        assert!(err.contains(OPTE_FILES[0]), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sidecar_from_dendrite() {
+        let dir = crate::util::temp_dir()
+            .join(format!("voxel-sidecar-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let zone = dir.join("dendrite.tar.gz");
+
+        dendrite_with(&zone, &[]);
+        assert!(!extract_sidecar(&zone, &dir).unwrap());
+
+        dendrite_with(&zone, &["scadm"]);
+        let e = extract_sidecar(&zone, &dir).unwrap_err().to_string();
+        assert!(e.ends_with("has only scadm of sidecar-lite"), "{e}");
+
+        dendrite_with(&zone, &SIDECAR_FILES);
+        assert!(extract_sidecar(&zone, &dir).unwrap());
+        for f in SIDECAR_FILES {
+            assert_eq!(std::fs::read_to_string(dir.join(f)).unwrap(), f);
+        }
+
+        // A local build wins over the dendrite's.
+        let (local, dest) = (dir.join("local"), dir.join("dest"));
+        std::fs::create_dir_all(&local).unwrap();
+        for f in SIDECAR_FILES {
+            std::fs::write(local.join(f), "local").unwrap();
+        }
+        let stage = |d: Option<&Utf8Path>, r: Option<&str>| {
+            let (d, r) = (d.map(|d| d.to_string()), r.map(str::to_string));
+            stage_sidecar_from(d, r, &dir, &zone, &dest)
+        };
+        for (from, want) in [(None, "scadm"), (Some(&*local), "local")] {
+            stage(from, None).unwrap();
+            let got = std::fs::read_to_string(dest.join("scadm")).unwrap();
+            assert_eq!(got, want);
+        }
+        assert!(stage(Some(&local), Some("rev")).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Which dendrite a real repo gets. Ignored by default: it needs a repo,
+    /// the switch zone from its host OS (releng leaves it at
+    /// `out/switch-asic.tar.gz`) and the network. Run with
+    /// `VOXEL_TEST_REPO=<repo.zip> VOXEL_TEST_SWITCH=<switch.tar.gz>`; it
+    /// prints the outcome.
+    #[test]
+    #[ignore]
+    fn dendrite_for_repo() {
+        let var = |k: &str| Utf8PathBuf::from(std::env::var(k).expect(k));
+        let t = crate::tufrepo::TufRepoSource::load(&var("VOXEL_TEST_REPO"))
+            .expect("loaded repo");
+        let root = crate::util::temp_dir()
+            .join(format!("voxel-dendrite-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let picked = tuf_softnpu_dendrite(
+            &t,
+            &root,
+            &t.commit,
+            &var("VOXEL_TEST_SWITCH"),
+        );
+        match &picked {
+            Ok(path) => println!(
+                "{}: {path}, dpd {}",
+                tuf_image(&t),
+                tar_member_sha(path, DPD).unwrap()
+            ),
+            Err(e) => println!("{}: refused: {e:#}", tuf_image(&t)),
+        }
+        std::fs::remove_dir_all(&root).ok();
+    }
 }

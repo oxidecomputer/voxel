@@ -51,6 +51,7 @@ mod topo;
 mod tufrepo;
 mod util;
 mod zfs;
+mod zone;
 
 #[derive(Parser)]
 #[command(
@@ -115,13 +116,19 @@ enum Cmd {
         #[arg(long, value_name = "DIR", value_parser = abs_path)]
         sp_firmware: Option<Utf8PathBuf>,
     },
-    /// Set course for omicron REV: build whatever images are missing (frr,
-    /// builder, `voxel-cp-<rev>` in the builder), point `image.cp` at it,
-    /// `launch --emu`, `status` and `commtest`. Steps already done are
-    /// skipped. Without `engage`, print the plan.
+    /// Set course for an omicron: build whatever images are missing, point
+    /// `image.cp` at the result, `launch --emu`, `status` and `commtest`.
+    /// Without `engage`, print the plan.
+    ///
+    /// Steps already done are skipped. A commit is built in its own builder,
+    /// a named builder's tree is built as it stands, and a TUF repo is not
+    /// built at all: the rack runs what is in it.
     Heading {
-        /// omicron commit sha.
-        rev: String,
+        /// What to run: an omicron commit sha (7-40 hex digits; not a branch
+        /// or tag), the name of a builder (`voxel builder up <name>`), or the
+        /// path of a TUF repo (anything with a `/` or ending in `.zip`).
+        #[arg(value_parser = heading::Source::parse)]
+        source: heading::Source,
         #[command(subcommand)]
         engage: Option<HeadingCmd>,
     },
@@ -166,6 +173,15 @@ enum Cmd {
     Network {
         #[command(subcommand)]
         cmd: NetworkCmd,
+    },
+    /// Run topologies side by side on one host, each in its own zone.
+    ///
+    /// Run in the global zone, as root. Each zone gets a LAN VNIC, a
+    /// delegated dataset and a copy of this voxel configured for isolated
+    /// external networking; then voxel runs in the zone as on any host.
+    Zone {
+        #[command(subcommand)]
+        cmd: ZoneCmd,
     },
     /// Operate and manage the emulated SPs (`sp-emu`) of an `--emu` rack.
     Sp {
@@ -240,8 +256,14 @@ enum HeadingCmd {
     /// Make it so. Needs root (`pfexec`).
     Engage {
         /// Discard uncommitted changes in the builder's omicron checkout.
+        /// Has no effect with a named builder, which is never checked out.
+        /// Not for a TUF repo, which has no builder.
         #[arg(long)]
         force: bool,
+        /// Do it in this topology zone, creating it if need be (see `voxel
+        /// zone`). Run from the global zone.
+        #[arg(long, value_name = "NAME")]
+        zone: Option<String>,
     },
 }
 
@@ -262,11 +284,15 @@ enum ConfigCmd {
 
 #[derive(Subcommand)]
 enum BuilderCmd {
-    /// Boot the builder for an omicron commit and check it out. Its first
-    /// `up` copies the most recently used builder's disk (warm caches), or
-    /// clones the builder image if there is none; later ones reuse the disk.
+    /// Boot the builder for an omicron commit and check it out, or a named
+    /// builder whose checkout is left alone (fill it with `builder sync`).
+    /// Its first `up` copies the most recently used builder's disk (warm
+    /// caches), or clones the builder image if there is none; later ones
+    /// reuse the disk.
     Up {
-        /// omicron commit sha; names the builder by its first 7 digits.
+        /// omicron commit sha, naming the builder by its first 7 digits; or
+        /// a builder name (a lowercase letter, then up to 10 lowercase
+        /// letters, digits or '_').
         rev: String,
         /// Discard uncommitted changes in the checkout.
         #[arg(long)]
@@ -280,7 +306,7 @@ enum BuilderCmd {
     },
     /// Halt a builder. The disk is kept unless --destroy.
     Down {
-        /// The builder's omicron sha; optional if only one is up.
+        /// The builder's omicron sha or name; optional if only one is up.
         rev: Option<String>,
         /// Destroy the disk and its snapshots too.
         #[arg(long)]
@@ -291,12 +317,12 @@ enum BuilderCmd {
     },
     /// List the builders, or show one's state, checkout and snapshots.
     Status {
-        /// The builder's omicron sha.
+        /// The builder's omicron sha or name.
         rev: Option<String>,
     },
     /// Open a root shell in a builder.
     Login {
-        /// The builder's omicron sha; optional if only one is up.
+        /// The builder's omicron sha or name; optional if only one is up.
         rev: Option<String>,
     },
     /// Push a local omicron checkout into a builder's (target/ and out/
@@ -305,16 +331,17 @@ enum BuilderCmd {
         /// The omicron checkout to push.
         #[arg(value_parser = abs_path)]
         dir: Utf8PathBuf,
-        /// The builder's omicron sha; optional if only one is up.
+        /// The builder's omicron sha or name; optional if only one is up.
         #[arg(long)]
         rev: Option<String>,
     },
     /// Build and package omicron in a builder, then bake `voxel-cp-<label>`.
     Build {
-        /// The builder's omicron sha; optional if only one is up.
+        /// The builder's omicron sha or name; optional if only one is up.
         rev: Option<String>,
         /// Image label; the image is named `voxel-cp-<label>`. Defaults to
-        /// the builder's sha. (Not `--name`: that is the global rack name.)
+        /// the builder's sha or name. (Not `--name`: that is the global rack
+        /// name.)
         #[arg(long)]
         label: Option<String>,
     },
@@ -322,7 +349,7 @@ enum BuilderCmd {
     Snap {
         /// Snapshot label.
         label: String,
-        /// The builder's omicron sha; optional if only one is up.
+        /// The builder's omicron sha or name; optional if only one is up.
         #[arg(long)]
         rev: Option<String>,
     },
@@ -330,7 +357,7 @@ enum BuilderCmd {
     Restore {
         /// Snapshot label.
         label: String,
-        /// The builder's omicron sha; optional if there is one builder.
+        /// The builder's omicron sha or name; optional if there is one builder.
         #[arg(long)]
         rev: Option<String>,
     },
@@ -476,6 +503,61 @@ enum ExternalCmd {
     },
     /// Assert the whole path is live (uplink, links, NAT); PASS/FAIL per item.
     Check,
+}
+
+#[derive(Subcommand)]
+enum ZoneCmd {
+    /// Create a topology zone, or bring one back (after `down` or a host
+    /// reboot), and install this voxel in it.
+    Up {
+        /// Topology zone name (the zone is `voxel-<name>`).
+        #[arg(value_name = "NAME")]
+        zone: String,
+        /// Link the zone's LAN VNIC goes over (default: the link carrying the
+        /// default route).
+        #[arg(long)]
+        link: Option<String>,
+        /// Keys the zone's root accepts over ssh (default, on first `up`:
+        /// your ~/.ssh/authorized_keys, then root's).
+        #[arg(long, value_parser = abs_path)]
+        authorized_keys: Option<Utf8PathBuf>,
+        /// zfs pool for the zone's datasets (default: falcon's dataset's).
+        #[arg(long)]
+        pool: Option<String>,
+    },
+    /// Halt and remove a topology zone and its VNIC, keeping its datasets.
+    Down {
+        #[arg(value_name = "NAME")]
+        zone: String,
+        /// Take the zone down even with a rack running in it.
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        pool: Option<String>,
+    },
+    /// `down`, then destroy the zone's datasets: images, disks and workdir.
+    Destroy {
+        #[arg(value_name = "NAME")]
+        zone: String,
+        #[arg(long)]
+        force: bool,
+        /// Don't ask for confirmation.
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        pool: Option<String>,
+    },
+    /// List topology zones, including ones down with datasets left.
+    #[command(visible_alias = "list")]
+    Ls {
+        #[arg(long)]
+        pool: Option<String>,
+    },
+    /// Log into a topology zone's console shell (zlogin).
+    Login {
+        #[arg(value_name = "NAME")]
+        zone: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -876,15 +958,23 @@ async fn main() -> Result<(), Error> {
             };
             rack::cmd_launch(&load_config(&config_path)?, &cli.name, opts).await
         }
-        Cmd::Heading { rev, engage } => {
+        Cmd::Heading {
+            source,
+            engage: Some(HeadingCmd::Engage { force, zone: Some(zone) }),
+        } => heading::run_in_zone(
+            source,
+            *force,
+            &zone::Zone::new(zone, &zone::default_pool())?,
+        ),
+        Cmd::Heading { source, engage } => {
             heading::run(heading::Opts {
                 config_path: &config_path,
                 name: &cli.name,
-                rev,
+                source,
                 engage: engage.is_some(),
                 force: matches!(
                     engage,
-                    Some(HeadingCmd::Engage { force: true })
+                    Some(HeadingCmd::Engage { force: true, .. })
                 ),
             })
             .await
@@ -1002,6 +1092,27 @@ async fn main() -> Result<(), Error> {
                 }
                 BuilderCmd::Snap { label, rev } => pick(rev)?.snap(label).await,
                 BuilderCmd::Restore { label, rev } => pick(rev)?.restore(label),
+            }
+        }
+        Cmd::Zone { cmd } => {
+            let pool = |p: &Option<String>| {
+                p.clone().unwrap_or_else(zone::default_pool)
+            };
+            match cmd {
+                ZoneCmd::Up { zone, link, authorized_keys, pool: p } => {
+                    zone::Zone::new(zone, &pool(p))?
+                        .up(link.as_deref(), authorized_keys.as_deref())
+                }
+                ZoneCmd::Down { zone, force, pool: p } => {
+                    zone::Zone::new(zone, &pool(p))?.down(*force)
+                }
+                ZoneCmd::Destroy { zone, force, yes, pool: p } => {
+                    zone::Zone::new(zone, &pool(p))?.destroy(*force, *yes)
+                }
+                ZoneCmd::Ls { pool: p } => zone::list(&pool(p)),
+                ZoneCmd::Login { zone } => {
+                    zone::Zone::new(zone, &zone::default_pool())?.login()
+                }
             }
         }
         Cmd::Network { cmd } => match cmd {
@@ -1150,6 +1261,10 @@ mod tests {
             BuilderCmd::Up { ref rev, force: true, .. } if rev == "5ce2b2c"
         ));
         assert!(matches!(
+            parse(&["sync", "/tmp", "--rev", "scratch"]).unwrap(),
+            BuilderCmd::Sync { rev: Some(ref r), .. } if r == "scratch"
+        ));
+        assert!(matches!(
             parse(&["down"]).unwrap(),
             BuilderCmd::Down { rev: None, .. }
         ));
@@ -1164,7 +1279,7 @@ mod tests {
     }
 
     #[test]
-    fn heading_parses_rev_then_engage() {
+    fn heading_parses_source_then_engage() {
         use clap::Parser;
         let cli = super::Cli::try_parse_from([
             "voxel", "heading", "5ce2b2c", "engage",
@@ -1173,9 +1288,12 @@ mod tests {
         assert!(matches!(
             cli.cmd,
             super::Cmd::Heading {
-                ref rev,
-                engage: Some(super::HeadingCmd::Engage { force: false }),
-            } if rev == "5ce2b2c"
+                source: super::heading::Source::Builder(ref id),
+                engage: Some(super::HeadingCmd::Engage {
+                    force: false,
+                    zone: None
+                }),
+            } if id == "5ce2b2c"
         ));
         let cli = super::Cli::try_parse_from([
             "voxel", "heading", "5ce2b2c", "engage", "--force",
@@ -1184,9 +1302,28 @@ mod tests {
         assert!(matches!(
             cli.cmd,
             super::Cmd::Heading {
-                engage: Some(super::HeadingCmd::Engage { force: true }),
+                engage: Some(super::HeadingCmd::Engage { force: true, .. }),
                 ..
             }
+        ));
+        let cli = super::Cli::try_parse_from([
+            "voxel",
+            "heading",
+            "./repo.zip",
+            "engage",
+            "--zone",
+            "r1",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.cmd,
+            super::Cmd::Heading {
+                source: super::heading::Source::Tuf(_),
+                engage: Some(super::HeadingCmd::Engage {
+                    force: false,
+                    zone: Some(ref zone),
+                }),
+            } if zone == "r1"
         ));
         let cli = super::Cli::try_parse_from(["voxel", "heading", "5ce2b2c"])
             .unwrap();

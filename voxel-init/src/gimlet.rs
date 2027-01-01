@@ -1211,6 +1211,12 @@ fn open_switch_zone_ssh() {
     replace_in_file(
         SWITCH_ZONE_SSHD,
         &[
+            // omicron #12142 has sshd listen only on the techports. The host
+            // comes in on the bootstrap address, so listen everywhere.
+            (
+                "Include /etc/ssh/sshd_config.d/listen.conf",
+                "# voxel: listen on every address",
+            ),
             ("PasswordAuthentication no", "PasswordAuthentication yes"),
             ("PermitEmptyPasswords no", "PermitEmptyPasswords yes"),
             ("PermitRootLogin no", "PermitRootLogin yes"),
