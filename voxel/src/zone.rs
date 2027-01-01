@@ -473,10 +473,10 @@ ipadm show-addr {vnic}/dhcp >/dev/null 2>&1 ||
     }
 
     /// Stop the zone's VMs and delete the links made in it, all but its
-    /// LAN VNIC. falcon's links are not transient (libnet does not flag
-    /// links made in a zone as such, as libdladm does), so the halt would
-    /// try to hand them to the global zone, fail, and leave the zone stuck
-    /// in the down state.
+    /// LAN VNIC. A halt deletes the zone's transient links itself, but
+    /// zoneadmd does not know how to delete a simnet, and falcon puts one
+    /// under every VNIC. Any left would leave the zone stuck in the down
+    /// state.
     fn clear_links(&self) -> Result<()> {
         self.zlogin_script(&format!(
             r#"set -u
@@ -491,7 +491,10 @@ for class in vnic simnet etherstub; do
     for l in $(dladm show-link -p -o link,class | awk -F: -v c=$class '$2 == c {{ print $1 }}'); do
         [ "$l" = {vnic} ] && continue
         i=0
-        until dladm delete-$class "$l" 2>/dev/null; do
+        # Deleting one of two connected simnets works but reports failure, so
+        # check for the link itself.
+        until dladm delete-$class "$l" 2>/dev/null ||
+            ! dladm show-link "$l" >/dev/null 2>&1; do
             i=$((i + 1))
             [ $i -lt 10 ] || {{ echo "cannot delete $class $l" >&2; break; }}
             sleep 1

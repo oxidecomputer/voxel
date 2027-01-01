@@ -176,6 +176,8 @@ fn install_cp_tuf() -> Result<()> {
 
     note("staging TUF control-plane zones into /opt/oxide ...");
     let zones = format!("{CARGO_BAY}/zones");
+    fs::create_dir_all("/opt/oxide")
+        .map_err(|e| anyhow::anyhow!("mkdir /opt/oxide: {e}"))?;
     let mut n = 0;
     for e in Utf8Path::new(&zones)
         .read_dir_utf8()
